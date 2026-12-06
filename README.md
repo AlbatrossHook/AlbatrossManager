@@ -9,7 +9,7 @@ If you are developing a plugin, see the reference project: `https://github.com/A
 
 ## Overview
 
-- Min SDK: 24
+- Min SDK: 26 (Android 8.0+)
 - Target SDK: 34
 - Compile SDK: 36
 - Language/Tooling: Java 17 (AGP 8.x), AndroidX
@@ -61,6 +61,11 @@ Then build:
 
 `RELEASE_STORE_FILE` accepts an absolute path as well as a file name relative to the repo root.
 
+If no usable keystore is configured, `assembleRelease` still succeeds and signs the APK with
+the debug key (a warning is printed). That keeps the local packaging/test chain
+(`script/pack_release.py`, the matrix `open-pack` layer) working from a fresh checkout;
+publishable builds must configure a real keystore.
+
 ### Packaging the core and Magisk module
 
 The device-side runtime assets (agent dex + native libraries for all ABIs) are maintained in the
@@ -79,6 +84,20 @@ The script builds the signed release APK, packs `core_open_<version>_<date>.zip`
 `albatross_open_module_v<core>-<manager>_<date>.zip` under `build/open_source_pack/`.
 Add `--test-device <serial>` to install and verify the release build on a device
 (the debug variant is not tested by this script).
+
+The core version comes from `../AlbatrossServer/VERSION`; its `description` is taken
+from the matching `version ...` section of `../AlbatrossServer/Changelog_CN.md`
+(`--changelog <file>` / `--no-changelog` override this). Refresh
+`../AlbatrossServer/resource` with the framework resource-update script before packing.
+
+The Magisk module **reuses the original Albatross runtime module template**
+(`script/magisk_module`, including `webroot/`); only `module.prop`, `module_info.sh` and
+the config defaults are generated per build. Use `--template-dir <dir>` to package from
+another copy of the template, `--no-plugin` to omit the bundled plugin, and
+`--plugin-apk <apk>` to bundle a different plugin.
+
+The WebUI is shown on the **KernelSU / APatch** module page. Magisk has no module WebUI
+support, so `webroot/index.html` has no effect there; `action.sh` still works from adb.
 
 ## Install
 
@@ -144,6 +163,29 @@ adb logcat -s AlbManagerAction:I
 ```
 
 Other actions: `STOP_SERVER`, `SELECT_CORE` / `DELETE_CORE`, `SET_ROOT_PATH`, `SET_SERVER_ADDRESS`, `SET_SU_PATH`, `KERNEL_HIDE`, `SET_PLUGIN_ENABLED` / `DELETE_PLUGIN` / `SET_PLUGIN_PARAMS` / `SYNC_PLUGINS`, `SET_RULE`, `OPEN_APP` / `FORCE_STOP_APP` / `FREEZE_APP` / `UNFREEZE_APP`, `APP_INFO`. See `ManagerCommandReceiver` for the extras each action accepts.
+
+### Launch filter (`SET_RULE`)
+
+`SET_RULE` accepts two optional extras on top of the package/process pair:
+
+- `processes` — comma-separated process specs: `main`, `:remote`, `com.foo*` (glob), `!:push` (exclude).
+- `component_types` — comma-separated process creation reasons: `activity`, `service`, `broadcast`, `provider`, `restart`.
+
+The filter is stored in the rule database (schema v2; the upgrade keeps existing rules) and
+re-sent whenever the plugin is enabled. A filtered-out process is never injected — the
+system_server agent evaluates the spec before broadcasting, so there is no ack and no
+`removeIntercept` side effect. When a reply carries `filterErrors=...`, the filter was saved
+but could not be delivered: the core package/agent is older than this Manager (no
+`add_plugin_rule_ex` / `set_intercept_filter`); update the core package. `system_server` is
+always loaded immediately and never goes through launch interception, so it accepts no filter.
+
+### Plugin repository
+
+`SET_PLUGIN_REPO` (URL) sets the static repository, `PLUGIN_REPO_LIST` returns the entries,
+`INSTALL_PLUGIN_FROM_REPO` installs by `name[@version]` and `INSTALL_PLUGIN_FROM_URL` installs a
+single bundle URL. Repository entries may point at a bundle hosted elsewhere: `bundle.url`
+accepts an absolute `http(s)://` URL (sha256 is still verified), so a git-hosted repository can
+contain only `index.json`. The repository page in the app uses the same actions.
 
 ## Troubleshooting
 
