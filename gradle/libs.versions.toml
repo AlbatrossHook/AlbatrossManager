@@ -1,10 +1,10 @@
 [versions]
 # Android SDK versions
 compileSdk = "36"
-minSdk = "24"
+minSdk = "26"
 targetSdk = "34"
-versionCode = "101"
-versionName = "1.01"
+versionCode = "106"
+versionName = "1.06"
 
 # Build tools versions
 agp = "8.12.3"

@@ -4,6 +4,27 @@ plugins {
 
 import java.util.Properties
 
+// release 签名参数：local.properties 优先，其次 RELEASE_* 环境变量。
+// 相对文件名按仓库根解析（README 语义），绝对路径原样使用。
+// 没有可用 keystore 时 release 回退 debug 签名——本地打包链路（pack_release.py /
+// test_matrix 的 open-pack 层）只需要一个已签名、可安装的 release APK；对外发版
+// 必须显式配置真实 keystore。密钥/口令不进仓库（local.properties 已被 .gitignore）。
+val keystoreProps = Properties()
+val keystorePropsFile = rootProject.file("local.properties")
+if (keystorePropsFile.exists()) {
+    keystorePropsFile.inputStream().use { keystoreProps.load(it) }
+}
+
+fun signingValue(key: String): String? =
+    (keystoreProps.getProperty(key) ?: System.getenv(key))?.takeIf { it.isNotBlank() }
+
+val releaseStoreFile = rootProject.file(signingValue("RELEASE_STORE_FILE") ?: "qing.jks")
+val releaseStorePassword = signingValue("RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = signingValue("RELEASE_KEY_ALIAS")
+val releaseKeyPassword = signingValue("RELEASE_KEY_PASSWORD")
+val releaseSigningReady = releaseStoreFile.isFile &&
+    releaseStorePassword != null && releaseKeyAlias != null && releaseKeyPassword != null
+
 android {
     namespace = "qing.albatross.manager"
     compileSdk = libs.versions.compileSdk.get().toInt()
@@ -17,28 +38,13 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            val keystoreProps = Properties()
-            val propsFile = rootProject.file("local.properties")
-            if (propsFile.exists()) {
-                propsFile.inputStream().use { keystoreProps.load(it) }
+        if (releaseSigningReady) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
             }
-
-            val storeFileName = (keystoreProps.getProperty("RELEASE_STORE_FILE")
-                ?: System.getenv("RELEASE_STORE_FILE")) ?: "qing.jks"
-            val storePwd: String? = keystoreProps.getProperty("RELEASE_STORE_PASSWORD")
-                ?: System.getenv("RELEASE_STORE_PASSWORD")
-            val keyAliasValue: String? = keystoreProps.getProperty("RELEASE_KEY_ALIAS")
-                ?: System.getenv("RELEASE_KEY_ALIAS")
-            val keyPwd: String? = keystoreProps.getProperty("RELEASE_KEY_PASSWORD")
-                ?: System.getenv("RELEASE_KEY_PASSWORD")
-
-            // absolute paths (env RELEASE_STORE_FILE) are used as-is; bare names live at the repo root
-            val storePath = file(storeFileName)
-            storeFile = if (storePath.isAbsolute) storePath else file("../$storeFileName")
-            storePassword = storePwd
-            keyAlias = keyAliasValue
-            keyPassword = keyPwd
         }
     }
 
@@ -53,7 +59,19 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("release")
+            // 未配置 keystore 时用 debug 签名，保证本地打包链路可跑（否则 AGP 直接报
+            // storeFile 不存在）。配置了真实 keystore 时行为不变。
+            signingConfig = if (releaseSigningReady) {
+                signingConfigs.getByName("release")
+            } else {
+                logger.warn(
+                    "WARNING: release keystore 未配置（期望 ${releaseStoreFile}），" +
+                    "release APK 将使用 debug 签名。对外发版请设置 RELEASE_STORE_FILE / " +
+                    "RELEASE_STORE_PASSWORD / RELEASE_KEY_ALIAS / RELEASE_KEY_PASSWORD" +
+                    "（local.properties 或环境变量）。"
+                )
+                signingConfigs.getByName("debug")
+            }
             manifestPlaceholders["appName"] = "Albatross"
         }
     }
