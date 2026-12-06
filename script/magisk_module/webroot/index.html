@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Albatross 运行环境</title>
+<style>
+  :root{
+    --bg:#16181d; --card:#1e2128; --card2:#23262e; --line:#2e323c;
+    --fg:#e6e8ee; --dim:#9aa3b2; --accent:#4c8dff; --ok:#3ecf8e; --warn:#f0b429; --err:#ff6b6b;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,"Noto Sans SC",Roboto,sans-serif;padding:14px 14px 40px}
+  h1{font-size:18px;margin:0 0 2px}
+  h2{font-size:14px;color:var(--dim);margin:18px 0 8px;font-weight:600}
+  .sub{color:var(--dim);font-size:12px;margin-bottom:10px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
+  .row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0;border-bottom:1px dashed var(--line)}
+  .row:last-child{border-bottom:none}
+  .k{color:var(--dim);font-size:13px}
+  .v{font-weight:600;font-size:13px;text-align:right;word-break:break-all}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  button{background:var(--card2);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:11px 12px;font-size:14px;font-weight:600}
+  button:active{opacity:.75}
+  button.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+  button.danger{color:var(--err);border-color:#4a2b2b}
+  button:disabled{opacity:.45}
+  .sw{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px dashed var(--line)}
+  .sw:last-child{border-bottom:none}
+  .sw small{display:block;color:var(--dim);font-size:11px}
+  input[type=checkbox]{width:22px;height:22px;accent-color:var(--accent)}
+  input[type=number],textarea{width:100%;background:var(--card2);border:1px solid var(--line);color:var(--fg);border-radius:8px;padding:8px;font:13px/1.4 monospace}
+  textarea{min-height:64px;resize:vertical}
+  .chip{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:700}
+  .chip.ok{background:rgba(62,207,142,.15);color:var(--ok)}
+  .chip.err{background:rgba(255,107,107,.15);color:var(--err)}
+  .chip.warn{background:rgba(240,180,41,.15);color:var(--warn)}
+  pre{background:#12141a;border:1px solid var(--line);border-radius:10px;padding:10px;font:12px/1.45 monospace;white-space:pre-wrap;word-break:break-all;max-height:320px;overflow:auto}
+  #banner{display:none;background:rgba(240,180,41,.12);border:1px solid #5c4a17;color:#f6d68a;padding:10px 12px;border-radius:10px;font-size:13px;margin-bottom:10px}
+  .events{font:12px/1.6 monospace;color:var(--dim);white-space:pre-wrap}
+  .foot{color:var(--dim);font-size:11px;text-align:center;margin-top:16px}
+</style>
+</head>
+<body>
+<h1>Albatross 运行环境</h1>
+<div class="sub" id="ver">模块 WebUI</div>
+<div id="banner"></div>
+
+<h2>状态</h2>
+<div class="card">
+  <div class="row"><span class="k">服务 (albatross_server)</span><span class="v" id="s-server"><span class="chip warn">读取中</span></span></div>
+  <div class="row"><span class="k">核心版本</span><span class="v" id="s-core">-</span></div>
+  <div class="row"><span class="k">Manager 连接 / 插件 / 规则</span><span class="v" id="s-mgr">-</span></div>
+  <div class="row"><span class="k">保护状态</span><span class="v" id="s-guard">-</span></div>
+  <div class="row"><span class="k">最近事件</span><span class="v"><div class="events" id="s-events">-</div></span></div>
+</div>
+
+<h2>服务</h2>
+<div class="card">
+  <div class="row"><span class="k">当前监听地址</span><span class="v" id="s-addr">-</span></div>
+  <input type="text" id="cfg-server-address" placeholder="留空 = 自动（用设备序列号）">
+  <div class="grid" style="margin-top:8px">
+    <button id="btn-save-addr">保存地址</button>
+    <button id="btn-apply-addr" class="pri">保存并重启服务</button>
+  </div>
+  <div class="k" style="margin-top:6px">unix socket 名：以字母开头（纯数字会被服务端当成 TCP 端口），可用 字母/数字/._-；默认 <b>albatross_&lt;设备序列号&gt;</b></div>
+</div>
+
+<h2>运行控制</h2>
+<div class="card grid">
+  <button class="pri" id="btn-start">启动服务</button>
+  <button id="btn-stop">停止服务</button>
+  <button id="btn-setup">重新配置</button>
+  <button id="btn-open">打开 Manager</button>
+</div>
+
+<h2>运行选项（写入用户配置，重刷模块不丢）</h2>
+<div class="card">
+  <div class="sw"><div>开机自动启动<small>关掉则只安装环境、不拉起服务</small></div><input type="checkbox" data-cfg="AUTO_START"></div>
+  <div class="sw"><div>开机打开 Manager 界面<small>部分 ROM 会拦截后台启动界面</small></div><input type="checkbox" data-cfg="LAUNCH_UI"></div>
+  <div class="sw"><div>保持 ART JIT<small>关掉=注入目标进程禁用 JIT</small></div><input type="checkbox" data-cfg="ENABLE_JIT"></div>
+  <div class="sw"><div>反检测<small>注入目标进程启用对抗</small></div><input type="checkbox" data-cfg="ENABLE_ANTI_DETECTION"></div>
+  <div class="sw"><div>memfd 内存注入<small>不落地文件</small></div><input type="checkbox" data-cfg="ENABLE_MEMFD_INJECT"></div>
+  <div class="sw"><div>内核级隐藏<small>需要 rwbp.ko；走内核模块，风险最高</small></div><input type="checkbox" data-cfg="ENABLE_KPM_HIDE"></div>
+</div>
+
+<h2>插件目标（PLUGIN_TARGETS）</h2>
+<div class="card">
+  <textarea id="cfg-targets" placeholder="逗号分隔的包名，例如：com.tencent.mm,qing.albatross"></textarea>
+  <div class="grid" style="margin-top:8px">
+    <button id="btn-save-targets">保存目标</button>
+    <button id="btn-apply-targets">保存并重新配置</button>
+  </div>
+</div>
+
+<h2>保护机制（连续坏启动自动收敛）</h2>
+<div class="card">
+  <div class="row"><span class="k">当前档位</span><span class="v" id="g-level">-</span></div>
+  <div class="row"><span class="k">坏启动计数 / 上限</span><span class="v" id="g-bad">-</span></div>
+  <div class="row"><span class="k">模块 disable</span><span class="v" id="g-disabled">-</span></div>
+  <div class="sw"><div>自动禁用（到限写 disable）<small>关掉后最多降到"只装不启"</small></div><input type="checkbox" data-cfg="GUARD_DISABLE_ON_LIMIT"></div>
+  <div class="sw"><div>保护总开关</div><input type="checkbox" data-cfg="GUARD_ENABLE"></div>
+  <div class="sw"><div>坏启动上限<small>默认 3</small></div><input type="number" min="1" max="20" data-cfg="GUARD_MAX_BAD_BOOTS" style="width:88px"></div>
+  <div class="sw"><div>可疑重启窗口（秒）<small>启动后多久内重启算异常</small></div><input type="number" min="60" max="3600" data-cfg="GUARD_EARLY_REBOOT_SECONDS" style="width:88px"></div>
+  <div class="sw"><div>健康窗口（秒）<small>启动后观察多久</small></div><input type="number" min="10" max="600" data-cfg="GUARD_HEALTH_SECONDS" style="width:88px"></div>
+  <div class="grid" style="margin-top:8px">
+    <button id="btn-guard-reset" class="pri">复位保护</button>
+    <button id="btn-guard-disable" class="danger">立即停用模块</button>
+  </div>
+  <div class="grid" style="margin-top:8px">
+    <button id="btn-guard-enable">恢复模块</button>
+    <button id="btn-refresh">刷新状态</button>
+  </div>
+</div>
+
+<h2>日志</h2>
+<div class="card">
+  <div class="grid">
+    <button id="btn-log-run">模块日志</button>
+    <button id="btn-log-server">服务日志</button>
+  </div>
+  <pre id="log" style="margin-top:8px">点上面的按钮查看日志</pre>
+</div>
+
+<div class="foot">Albatross 运行环境模块 · WebUI 由模块管理器承载（KernelSU / APatch 模块页「打开」）</div>
+
+<script>
+var MOD = '/data/adb/modules/albatross_manager';
+var ACT = MOD + '/action.sh';
+var busy = false, editing = false, timer = null;
+
+function showBanner(msg){ var b=document.getElementById('banner'); b.textContent=msg; b.style.display='block'; }
+function toast(msg){ try{ if(window.ksu && ksu.toast) ksu.toast(msg); }catch(e){} }
+
+/* ksu.exec 兼容层：兼容回调式与 Promise 式，30s 超时；没有桥接时返回明确错误 */
+function exec(cmd){
+  return new Promise(function(resolve){
+    if(!window.ksu || !ksu.exec){ resolve({errno:-1,stdout:'',stderr:'ksu API 不可用'}); return; }
+    var cb='alb_'+Date.now()+'_'+Math.floor(Math.random()*1e6), done=false;
+    window[cb]=function(errno,stdout,stderr){ if(done) return; done=true; try{delete window[cb]}catch(e){}
+      resolve({errno:errno,stdout:stdout||'',stderr:stderr||''}); };
+    try{
+      var r = ksu.exec(cmd, '{}', cb);
+      if(r && typeof r.then === 'function'){
+        r.then(function(a){ if(done) return; done=true; try{delete window[cb]}catch(e){}
+          resolve({errno:a[0],stdout:a[1]||'',stderr:a[2]||''}); });
+      }
+    }catch(e){ resolve({errno:-1,stdout:'',stderr:''+e}); }
+    setTimeout(function(){ if(!done){ try{delete window[cb]}catch(e){}
+      resolve({errno:-2,stdout:'',stderr:'执行超时'}); } }, 30000);
+  });
+}
+function sh(sub){ return exec('sh ' + ACT + ' ' + sub); }
+
+function kv(text){ // "k=v\n..." → {k:v}
+  var out={}, lines=(text||'').split('\n');
+  for(var i=0;i<lines.length;i++){
+    var m=/^([A-Za-z0-9_]+)=(.*)$/.exec(lines[i].trim());
+    if(m) out[m[1]] = m[2];
+  }
+  return out;
+}
+function section(text, marker){ // 取标记行之后到下一个 "__" 标记行之前
+  var lines=(text||'').split('\n'), on=false, out=[];
+  for(var i=0;i<lines.length;i++){
+    var l=lines[i];
+    if(l.trim()===marker){ on=true; continue; }
+    if(on && /^__[A-Z_]+__$/.test(l.trim())) break;
+    if(on) out.push(l);
+  }
+  return out.join('\n');
+}
+function yn(v){ return (v==='1'||v==='true'||v==='on'||v==='yes') ? true : false; }
+function chip(ok,text){ return '<span class="chip '+(ok?'ok':'err')+'">'+text+'</span>'; }
+
+function refresh(){
+  if(busy || editing) return;
+  sh('status').then(function(r){
+    if(r.errno===-1){ showBanner('未检测到 root 执行接口（ksu）。请通过 KernelSU / APatch 管理器的模块页面打开本 WebUI；也可以在 adb 里执行 action.sh 的同名子命令。'); }
+    var body = section(r.stdout, '__ALB_STATUS__');
+    var d = kv(body);
+    var events = section(body, 'guard_events:') || '';
+    document.getElementById('ver').textContent = '模块 ' + (d.module_version||'-') + ' · 核心 ' + (d.core_version||'-');
+    document.getElementById('s-server').innerHTML = (d.server==='1') ? chip(true,'运行中 pid='+(d.server_pid||'?')) : chip(false,'未运行');
+    document.getElementById('s-core').textContent = d.coreVersion || d.core_version || '-';
+    document.getElementById('s-mgr').textContent = '连接=' + (d.serverRunning||'-') + ' / 插件=' + (d.plugins||'-') + ' / 规则=' + (d.rules||'-');
+    var lvl = parseInt(d.guard_level||'0',10);
+    var gtext = ({0:'正常',1:'降级：已关高风险开关',2:'降级：只装不启服务',3:'已自动禁用'})[lvl] || ('档位 '+lvl);
+    document.getElementById('s-guard').innerHTML = (lvl===0? chip(true,gtext) : (lvl===3? chip(false,gtext) : chip(false,gtext)));
+    document.getElementById('g-level').textContent = gtext;
+    document.getElementById('g-bad').textContent = (d.guard_bad_boots||'0') + ' / ' + (d.guard_max_bad_boots||'3');
+    document.getElementById('g-disabled').textContent = (d.guard_disabled==='1'||d.disabled==='1') ? '已写 disable' : '无';
+    document.getElementById('s-events').textContent = events.trim() || '(无)';
+    // 开关
+    var cfg = {AUTO_START:d.config_auto_start, LAUNCH_UI:d.config_launch_ui, ENABLE_JIT:d.config_jit,
+      ENABLE_ANTI_DETECTION:d.config_anti_detection, ENABLE_MEMFD_INJECT:d.config_memfd_inject,
+      ENABLE_KPM_HIDE:d.config_kpm_hide, GUARD_ENABLE:d.guard_enabled, GUARD_DISABLE_ON_LIMIT:d.guard_disable_on_limit,
+      GUARD_MAX_BAD_BOOTS:d.guard_max_bad_boots, GUARD_EARLY_REBOOT_SECONDS:d.guard_early_reboot_seconds, GUARD_HEALTH_SECONDS:d.guard_health_seconds};
+    document.querySelectorAll('[data-cfg]').forEach(function(el){
+      var k=el.getAttribute('data-cfg'); if(!(k in cfg) || cfg[k]===undefined) return;
+      if(el.type==='checkbox') el.checked = yn(cfg[k]); else el.value = cfg[k];
+    });
+    if(!editing) document.getElementById('cfg-targets').value = d.config_plugin_targets || '';
+    document.getElementById('s-addr').textContent = d.serverAddress || d.config_server_address || '（自动：设备序列号）';
+    if(!editing) document.getElementById('cfg-server-address').value = d.config_server_address || '';
+  });
+}
+
+function run(sub, okMsg){
+  if(busy){ toast('操作进行中'); return Promise.resolve(null); }
+  busy = true; setBusy(true);
+  return sh(sub).then(function(r){
+    busy = false; setBusy(false);
+    var out = (r.stdout||'') + (r.stderr? '\n'+r.stderr : '');
+    if(r.errno===0){ if(okMsg) toast(okMsg); }
+    else { toast('执行失败: ' + (r.stderr || ('errno='+r.errno))); }
+    document.getElementById('log').textContent = out || '(无输出)';
+    refresh();
+    return r;
+  });
+}
+function setBusy(b){ document.querySelectorAll('button').forEach(function(el){ el.disabled = b; }); }
+
+document.querySelectorAll('[data-cfg]').forEach(function(el){
+  el.addEventListener('change', function(){
+    var k = el.getAttribute('data-cfg');
+    var v = (el.type==='checkbox') ? (el.checked?1:0) : el.value;
+    run('set-config ' + k + '=' + v, k + ' 已保存');
+  });
+});
+document.getElementById('btn-save-targets').addEventListener('click', function(){
+  run('set-config PLUGIN_TARGETS=' + document.getElementById('cfg-targets').value.replace(/\s+/g,''), '目标已保存');
+});
+document.getElementById('btn-apply-targets').addEventListener('click', function(){
+  run('set-config PLUGIN_TARGETS=' + document.getElementById('cfg-targets').value.replace(/\s+/g,''), '目标已保存')
+    .then(function(){ return run('setup-now', '已重新配置'); });
+});
+function saveAddr(restart){
+  var v = document.getElementById('cfg-server-address').value.trim();
+  if(v !== '' && !/^[A-Za-z][A-Za-z0-9._-]*$/.test(v)){ toast('地址要以字母开头，只能含 字母/数字/._-'); return; }
+  run('set-config SERVER_ADDRESS=' + v, v ? '地址已保存' : '已改回自动').then(function(r){
+    if(restart && r && r.errno === 0) run('start', '服务已按新地址重启');
+  });
+}
+document.getElementById('btn-save-addr').addEventListener('click', function(){ saveAddr(false); });
+document.getElementById('btn-apply-addr').addEventListener('click', function(){ saveAddr(true); });
+document.getElementById('cfg-server-address').addEventListener('focus', function(){ editing=true; });
+document.getElementById('cfg-server-address').addEventListener('blur',  function(){ editing=false; });
+document.getElementById('btn-start').addEventListener('click', function(){ run('start','已启动'); });
+document.getElementById('btn-stop').addEventListener('click', function(){ run('stop','已停止'); });
+document.getElementById('btn-setup').addEventListener('click', function(){ run('setup-now','已重新配置'); });
+document.getElementById('btn-open').addEventListener('click', function(){ run('open-manager'); });
+document.getElementById('btn-guard-reset').addEventListener('click', function(){ run('guard-reset','保护已复位'); });
+document.getElementById('btn-guard-disable').addEventListener('click', function(){ run('guard-disable','模块已停用'); });
+document.getElementById('btn-guard-enable').addEventListener('click', function(){ run('guard-enable','模块已恢复'); });
+document.getElementById('btn-refresh').addEventListener('click', function(){ refresh(); toast('已刷新'); });
+document.getElementById('btn-log-run').addEventListener('click', function(){
+  sh('log run 60').then(function(r){ document.getElementById('log').textContent = section(r.stdout,'__ALB_LOG__') || '(空)'; });
+});
+document.getElementById('btn-log-server').addEventListener('click', function(){
+  sh('log server 60').then(function(r){ document.getElementById('log').textContent = section(r.stdout,'__ALB_LOG__') || '(空)'; });
+});
+document.getElementById('cfg-targets').addEventListener('focus', function(){ editing=true; });
+document.getElementById('cfg-targets').addEventListener('blur',  function(){ editing=false; });
+document.addEventListener('visibilitychange', function(){
+  if(document.hidden){ if(timer){ clearInterval(timer); timer=null; } }
+  else { if(!timer) timer=setInterval(refresh, 10000); refresh(); }
+});
+
+if(typeof ksu === 'undefined'){
+  showBanner('未检测到 root 执行接口（ksu）。请通过 KernelSU / APatch 管理器的模块页面打开本 WebUI；也可以在 adb 里执行 sh ' + ACT + ' status 等子命令。');
+}
+refresh();
+timer = setInterval(refresh, 10000);
+</script>
+</body>
+</html>

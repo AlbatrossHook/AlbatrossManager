@@ -14,19 +14,23 @@ albatross_server / libalbatross_base.so）。
     resource/jniLibs/<abi>/libalbatross_base.so
 
 用法示例：
-    # 只打包（使用 ../AlbatrossServer/resource）
+    # 只打包（使用 ../AlbatrossServer/resource）；release APK 缺失时会用 gradle
+    # 构建（未配置 keystore 时 gradle 回退 debug 签名）
     ./script/pack_release.py
 
-    # 构建 release APK（签名参数也可用环境变量传入）
-    ./script/pack_release.py --build-apk \
+    # 用真实 keystore 构建签名 release APK（参数也可用环境变量传入）
+    ./script/pack_release.py \
         --keystore /path/qing.jks \
         --store-password ... --key-alias key0 --key-password ...
 
+    # 复用已构建好的 release APK（矩阵 p0 预构建产物），不触发 gradle
+    ./script/pack_release.py --skip-build
+
     # 构建并在模拟器上测试 release（不测试 debug）
-    ./script/pack_release.py --build-apk --test-device emulator-5560
+    ./script/pack_release.py --test-device emulator-5560
 
     # 追加 Magisk 模块安装 + 重启验证（会改动设备的 /data/adb，测试后自动清理）
-    ./script/pack_release.py --build-apk --test-device emulator-5560 --test-module
+    ./script/pack_release.py --skip-build --test-device emulator-5560 --test-module
 
 产物在 build/open_source_pack/ 下。
 """
@@ -134,9 +138,64 @@ def require_files(paths):
         die("缺少文件:\n  " + "\n  ".join(missing))
 
 
+def require_raw_agent_dex(paths):
+    """agent dex 必须是裸 dex，不能是 APK/zip。
+
+    APK 形态仍能加载（ART 支持 zip 输入），但 ART 会把 deflate 的 classes*.dex 解进
+    匿名内存：注入进程里没有该 dex 的文件映射，test_inject 的 maps/sha256 校验必然
+    失败（2026-10-27 open-pack 的假阴性就是这么来的）。裸合并 dex 由
+    AlbatrossServer/script/build_agent_dex.py 生成。
+    """
+    for path in paths:
+        with open(path, "rb") as stream:
+            magic = stream.read(4)
+        if magic != b"dex\n":
+            die("%s 不是裸 dex（magic=%r）：agent 模块的 gradle 产物是 APK，不要直接拷成 "
+                ".dex。用 AlbatrossServer/script/build_agent_dex.py 生成裸合并 dex 后再打包"
+                % (path, magic))
+
+
 # ---------------------------------------------------------------------------
 # 核心包
 # ---------------------------------------------------------------------------
+
+def changelog_text(args, version):
+    """从 AlbatrossServer 的 Changelog 里取当前版本的更新说明。
+
+    Changelog_CN.md / Changelog 的格式是：
+        version 4.0.0
+        - 新增 ...
+        - ...
+    找不到对应版本时返回空串，由调用方回退到通用描述。
+    """
+    if args.no_changelog:
+        return ""
+    path = args.changelog
+    if path is None:
+        for name in ("Changelog_CN.md", "Changelog"):
+            candidate = args.server_root / name
+            if candidate.is_file():
+                path = candidate
+                break
+    if path is None or not Path(path).is_file():
+        warn("找不到 Changelog（可用 --changelog 指定），核心描述使用通用文本")
+        return ""
+    text = Path(path).read_text(encoding="utf-8", errors="ignore")
+    m = re.search(r"(?m)^version\s+%s\s*$" % re.escape(version), text)
+    if not m:
+        warn("Changelog 里没有 version %s，核心描述使用通用文本" % version)
+        return ""
+    lines = []
+    for line in text[m.end():].splitlines():
+        if re.match(r"^version\s+\S+", line):
+            break
+        lines.append(line)
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines)
+
 
 def pack_core(args):
     resource = args.resource.resolve()
@@ -163,6 +222,8 @@ def pack_core(args):
         required.append(resource / "jniLibs" / abi / "albatross_server")
         required.append(resource / "jniLibs" / abi / "libalbatross_base.so")
     require_files(required)
+    require_raw_agent_dex([resource / "agent" / "app_agent.dex",
+                           resource / "agent" / "system_server.dex"])
 
     stage = args.out / "core_stage" / "resource"
     if stage.parent.exists():
@@ -179,8 +240,12 @@ def pack_core(args):
         os.chmod(dst / "libalbatross_base.so", 0o644)
 
     (stage / "version").write_text(version + "\n", encoding="utf-8")
-    description = "open source resource %s\nsource: %s\npacked: %s\nabis: %s" % (
-        version, resource, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), ", ".join(abis))
+    changelog = changelog_text(args, version)
+    description = "version %s\n" % version
+    if changelog:
+        description += changelog + "\n"
+    description += ("\nsource: %s\npacked: %s\nabis: %s" % (
+        resource, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), ", ".join(abis)))
     (stage / "description").write_text(description + "\n", encoding="utf-8")
 
     out_zip = args.out / ("core_open_%s_%s.zip" % (version, datetime.now().strftime("%Y%m%d")))
@@ -239,7 +304,8 @@ def locate_apk(args, version_name):
     for c in candidates:
         if c.is_file():
             return c
-    die("release APK 不存在，先去掉 --skip-build 构建: %s" % out_dir)
+    die("release APK 不存在，先去掉 --skip-build 构建（期望 %s）: %s"
+        % (candidates[0].name, out_dir))
 
 
 def verify_apk(args, apk):
@@ -276,23 +342,30 @@ def build_release(args):
         info("跳过构建，使用已有 APK: %s" % apk)
         return verify_apk(args, apk)
 
-    keystore = Path(args.keystore or os.environ.get("RELEASE_STORE_FILE", "")).expanduser()
+    store_arg = args.keystore or os.environ.get("RELEASE_STORE_FILE", "")
+    keystore = Path(store_arg).expanduser() if store_arg else None
     store_pwd = args.store_password or os.environ.get("RELEASE_STORE_PASSWORD")
     key_alias = args.key_alias or os.environ.get("RELEASE_KEY_ALIAS")
     key_pwd = args.key_password or os.environ.get("RELEASE_KEY_PASSWORD")
-    if not keystore.is_file():
-        die("找不到签名 keystore: %s（用 --keystore 指定）" % keystore)
-    for name, value in (("RELEASE_STORE_PASSWORD", store_pwd), ("RELEASE_KEY_ALIAS", key_alias),
-                        ("RELEASE_KEY_PASSWORD", key_pwd)):
-        if not value:
-            die("缺少签名参数 %s（--store-password/--key-alias/--key-password 或环境变量）" % name)
     env = os.environ.copy()
-    env.update({
-        "RELEASE_STORE_FILE": str(keystore.resolve()),
-        "RELEASE_STORE_PASSWORD": store_pwd,
-        "RELEASE_KEY_ALIAS": key_alias,
-        "RELEASE_KEY_PASSWORD": key_pwd,
-    })
+    if keystore is not None:
+        if not keystore.is_file():
+            die("找不到签名 keystore: %s（用 --keystore 指定）" % keystore)
+        for name, value in (("RELEASE_STORE_PASSWORD", store_pwd), ("RELEASE_KEY_ALIAS", key_alias),
+                            ("RELEASE_KEY_PASSWORD", key_pwd)):
+            if not value:
+                die("缺少签名参数 %s（--store-password/--key-alias/--key-password 或环境变量）" % name)
+        env.update({
+            "RELEASE_STORE_FILE": str(keystore.resolve()),
+            "RELEASE_STORE_PASSWORD": store_pwd,
+            "RELEASE_KEY_ALIAS": key_alias,
+            "RELEASE_KEY_PASSWORD": key_pwd,
+        })
+    elif store_pwd or key_alias or key_pwd:
+        warn("提供了签名口令但缺少 --keystore/RELEASE_STORE_FILE，交给 gradle 的默认签名配置")
+    else:
+        warn("未提供签名参数：交给 gradle 的 release 签名配置（没配置 keystore 时为 debug 签名）；"
+             "对外发版请用 --keystore/--store-password/--key-alias/--key-password")
     gradle = args.manager_root / "gradlew"
     cmd = [gradle, ":app:assembleRelease"]
     if args.offline:
@@ -308,28 +381,69 @@ def build_release(args):
 # Magisk 模块
 # ---------------------------------------------------------------------------
 
+def apk_package(args, apk):
+    aapt2 = build_tool(args, "aapt2")
+    out = run([aapt2, "dump", "badging", apk], capture=True, check=True).stdout
+    m = re.search(r"package: name='([^']+)'", out)
+    if not m:
+        die("读不出插件 APK 包名: %s" % apk)
+    return m.group(1)
+
+
 def assemble_module(args, core, apk):
-    template = args.manager_root / "script" / "magisk_module"
-    if not (template / "module.prop").is_file():
-        die("缺少 Magisk 模板: %s" % template)
+    template = args.template_dir
+    for need in ("config.env", "customize.sh", "service.sh", "setup.sh", "guard.sh",
+                 "action.sh", "uninstall.sh", "sepolicy.rule", "webroot/index.html"):
+        if not (template / need).is_file():
+            die("Magisk 模板缺少 %s: %s" % (need, template))
+
     stage = args.out / "module"
     if stage.exists():
         shutil.rmtree(stage)
     (stage / "payload").mkdir(parents=True)
 
-    for name in ("module.prop", "config.env", "customize.sh", "service.sh", "setup.sh",
+    # 逻辑脚本/WebUI 原样复用模板，只在这里生成 module.prop / module_info.sh / config.env
+    for name in ("config.env", "customize.sh", "service.sh", "setup.sh",
                  "guard.sh", "action.sh", "uninstall.sh", "sepolicy.rule", "README.md"):
         src = template / name
-        if not src.is_file():
-            die("模板缺少 %s" % src)
-        shutil.copy2(src, stage / name)
-        if name.endswith(".sh"):
-            os.chmod(stage / name, 0o755)
+        if src.is_file():
+            shutil.copy2(src, stage / name)
+            if name.endswith(".sh"):
+                os.chmod(stage / name, 0o755)
+    shutil.copytree(template / "webroot", stage / "webroot")
+
+    # WebUI 里模块目录是写死的；按本模块 id 替换（模板本身不改）
+    webui = stage / "webroot" / "index.html"
+    webui_text = webui.read_text(encoding="utf-8")
+    webui_text = webui_text.replace("/data/adb/modules/albatross_manager",
+                                    "/data/adb/modules/" + MODULE_ID)
+    webui.write_text(webui_text, encoding="utf-8")
+    if "/data/adb/modules/" + MODULE_ID not in webui_text:
+        die("WebUI 没有指向 /data/adb/modules/%s" % MODULE_ID)
 
     core_name = core["zip"].name
     apk_name = apk["zip"].name
     shutil.copy2(core["zip"], stage / "payload" / core_name)
     shutil.copy2(apk["zip"], stage / "payload" / apk_name)
+
+    plugin = None
+    if not args.no_plugin:
+        plugin = args.plugin_apk
+        if plugin is None:
+            default_plugin = (args.server_root / "albatross-java" / "plugin_demo" / "build"
+                              / "outputs" / "apk" / "debug" / "plugin_demo-debug.apk")
+            if default_plugin.is_file():
+                plugin = default_plugin
+        if plugin is not None:
+            plugin = plugin.resolve()
+            if not plugin.is_file():
+                die("插件 APK 不存在: %s" % plugin)
+    plugin_pkg = None
+    plugin_name = None
+    if plugin is not None:
+        plugin_name = plugin.name
+        shutil.copy2(plugin, stage / "payload" / plugin_name)
+        plugin_pkg = args.plugin_package or apk_package(args, plugin)
 
     module_version = "v%s-%s" % (core["version"], apk["version_name"])
     core_num = int(re.sub(r"[^0-9]", "", core["version"])[:6] or "0")
@@ -341,22 +455,28 @@ def assemble_module(args, core, apk):
         "CORE_ZIP='payload/%s'\n"
         "MGR_PKG='%s'\n"
         "MGR_APK='payload/%s'\n"
-        "PLUGIN_PKG=''\n"
-        "PLUGIN_APK=''\n"
+        "PLUGIN_PKG='%s'\n"
+        "PLUGIN_APK='%s'\n"
         "BUILD_TIME='%s'\n" % (
             module_version, core["version"], core_name, MANAGER_PKG, apk_name,
+            plugin_pkg or "", ("payload/" + plugin_name) if plugin_name else "",
             datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
     (stage / "module_info.sh").write_text(module_info, encoding="utf-8")
     os.chmod(stage / "module_info.sh", 0o644)
 
-    prop = (template / "module.prop").read_text(encoding="utf-8")
-    description = ("Open source Albatross runtime: installs AlbatrossManager %s, imports core %s "
-                   "and starts albatross_server as root." % (apk["version_name"], core["version"]))
-    prop = (prop.replace("__MODULE_VERSION__", module_version)
-                .replace("__MODULE_VERSION_CODE__", str(module_code))
-                .replace("__DESCRIPTION__", description))
-    if re.search(r"^id=" + re.escape(MODULE_ID) + r"$", prop, re.M) is None:
-        die("module.prop 的 id 必须是 %s" % MODULE_ID)
+    # 模板 config.env 是原模块默认值；本模块没有插件时关掉 INSTALL_PLUGIN
+    config = (template / "config.env").read_text(encoding="utf-8")
+    config = re.sub(r"(?m)^INSTALL_PLUGIN=.*$", "INSTALL_PLUGIN=%d" % (1 if plugin else 0), config)
+    (stage / "config.env").write_text(config, encoding="utf-8")
+
+    description = ("Open source Albatross runtime: installs AlbatrossManager %s, imports core %s"
+                   % (apk["version_name"], core["version"]))
+    if plugin_pkg:
+        description += ", installs plugin %s" % plugin_pkg
+    description += " and starts albatross_server as root."
+    prop = ("id=%s\nname=Albatross (Open Source)\nversion=%s\nversionCode=%s\n"
+            "author=QingWan\ndescription=%s\n" % (
+                MODULE_ID, module_version, module_code, description))
     (stage / "module.prop").write_text(prop, encoding="utf-8")
 
     for sh in stage.glob("*.sh"):
@@ -368,14 +488,20 @@ def assemble_module(args, core, apk):
         module_version, datetime.now().strftime("%Y%m%d")))
     zip_tree(stage, out_zip)
     entries = zip_entries(out_zip)
-    for need in ("module.prop", "module_info.sh", "setup.sh", "service.sh",
-                 "payload/" + core_name, "payload/" + apk_name):
+    needed = ["module.prop", "module_info.sh", "setup.sh", "service.sh",
+              "webroot/index.html", "payload/" + core_name, "payload/" + apk_name]
+    if plugin_name:
+        needed.append("payload/" + plugin_name)
+    for need in needed:
         if need not in entries:
             die("模块 zip 缺少 %s: %s" % (need, out_zip))
     info("Magisk 模块: %s (%d 个文件, %.2f MB, sha256=%s)" % (
         out_zip, len(entries), out_zip.stat().st_size / 1048576, sha256_file(out_zip)))
+    info("  模块脚本/WebUI 来自: %s" % template)
+    if plugin_pkg:
+        info("  内置插件: %s (%s)" % (plugin_pkg, plugin_name))
     return {"zip": out_zip, "version": module_version, "version_code": module_code,
-            "sha256": sha256_file(out_zip)}
+            "sha256": sha256_file(out_zip), "plugin": plugin_pkg}
 
 
 # ---------------------------------------------------------------------------
@@ -423,6 +549,121 @@ def clear_log(serial):
     adb_shell(serial, "logcat -c", check=False)
 
 
+# AlbatrossManager 的 ConfigManager.getServerAddress() 默认值（干净安装/清数据后生效）。
+DEFAULT_SERVER_ADDRESS = "albatross_manager"
+
+
+def su_read(serial, command, timeout=120):
+    """静默执行 su 命令并返回 stdout。
+
+    不走 adb()/run()：check=False 时 run() 会把整个输出打到日志，
+    /proc/net/unix、sha256sum 批量输出会把测试日志淹掉。
+    """
+    cp = subprocess.run(
+        [adb_bin(), "-s", serial, "shell", "su -c " + shlex.quote(command)],
+        timeout=timeout, text=True, capture_output=True)
+    return cp.stdout or ""
+
+
+def status_field(text, key):
+    """从 STATUS 广播结果里取 name=value（值到逗号/空白为止）。"""
+    m = re.search(r"(?<![A-Za-z0-9_])%s=([^,\s]+)" % re.escape(key), text or "")
+    return m.group(1).strip() if m else None
+
+
+def su_stat_size(serial, path):
+    for line in su_read(serial, "stat -c %s " + shlex.quote(path)).splitlines():
+        line = line.strip()
+        if line.isdigit():
+            return int(line)
+    return None
+
+
+def su_sha256(serial, path):
+    out = su_read(serial, "sha256sum " + shlex.quote(path))
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and len(parts[0]) == 64:
+            return parts[0]
+    return None
+
+
+def socket_owner_pids(serial, address):
+    """返回绑定抽象 socket @<address> 的进程 pid（即监听该地址的服务端）。
+
+    不按进程名/exe 路径找：comm 被截断到 15 字节（albatross_server 显示为
+    albatross_serve），残留服务又可能从任意路径启动（例如 albatross-python 的
+    /data/local/tmp/albatross_server）。只按地址找人最可靠。
+
+    实现用一次 `ls -l /proc/[0-9]*/fd`（~7k 行/0.2s）而不是逐 fd 的 shell
+    循环——后者每个 fd 都 fork 一次 readlink，在模拟器上要 1 分钟以上。
+    """
+    name = "@" + address.lstrip("@")
+    inodes = set()
+    for line in su_read(serial, "cat /proc/net/unix").splitlines():
+        parts = line.split()
+        if len(parts) >= 7 and parts[-1] == name:
+            inodes.add(parts[-2])
+    if not inodes:
+        return []
+    pids = set()
+    cur = None
+    for line in su_read(serial, "ls -l /proc/[0-9]*/fd 2>/dev/null").splitlines():
+        if line.startswith("/proc/") and line.endswith(":"):
+            section = line[:-1].split("/")
+            cur = section[2] if len(section) > 2 else None
+            continue
+        m = re.search(r"->\s+socket:\[(\d+)\]\s*$", line)
+        if m and cur and cur.isdigit() and m.group(1) in inodes:
+            pids.add(cur)
+    return sorted(pids, key=int)
+
+
+def server_processes(serial, address):
+    res = []
+    for pid in socket_owner_pids(serial, address):
+        comm = su_read(serial, "cat /proc/%s/comm" % pid).strip()
+        exe = su_read(serial, "readlink /proc/%s/exe" % pid).strip()
+        res.append((pid, comm, exe))
+    return res
+
+
+def kill_stale_server(serial, address):
+    """杀掉占用 address 的残留服务端，避免 Manager 的 START_SERVER 连到它。
+
+    Manager 的 startServer() 先 connectToRunningServer()：只要地址能连上就把
+    对方当自己的服务（costMs=0），不会校验对方是不是自己 rootPath 下的实例。
+    残留服务若被别的客户端 set_arch_lib 过，后续注入用的是它指向的（可能是旧
+    版本/随机名）库，症状是"注入成功但目标 maps 里没有本次核心"。
+    """
+    procs = server_processes(serial, address)
+    for pid, comm, exe in procs:
+        warn("设备上有残留进程占用服务地址 %s: pid=%s comm=%s exe=%s，先杀掉"
+             "（否则 Manager 会连到它，注入它 set_arch_lib 指向的库）"
+             % (address, pid, comm, exe))
+        adb_su(serial, "kill %s" % pid, check=False)
+    if procs:
+        time.sleep(1)
+    return procs
+
+
+def verify_server_owner(serial, address, root_path):
+    """确认监听 address 的是 Manager 自己 rootPath 下的服务端（不是残留/外来实例）。"""
+    procs = server_processes(serial, address)
+    expected = root_path.rstrip("/") + "/albatross_server"
+    if not procs:
+        die("STATUS 报告服务已运行（address=%s），但没有进程监听该地址（rootPath=%s）"
+            % (address, root_path))
+    if any(exe == expected for _, _, exe in procs):
+        return procs
+    detail = ", ".join("pid=%s comm=%s exe=%s" % p for p in procs)
+    die("监听 %s 的不是 Manager 启动的服务端（期望 exe=%s）：%s。\n"
+        "典型原因：设备上残留了旧 albatross_server（例如 albatross-python 的 "
+        "/data/local/tmp/albatross_server），Manager 的 START_SERVER 会直接连上它，"
+        "注入用的是它 set_arch_lib 指向的旧库。杀掉残留服务后重跑。"
+        % (address, expected, detail))
+
+
 def wait_action(serial, action, timeout):
     deadline = time.time() + timeout
     last = ""
@@ -457,12 +698,21 @@ def stage_core_for_app(serial, core_zip):
     adb_su(serial, "mkdir -p " + shlex.quote(cache + "/magisk"))
     adb_su(serial, "cp -f %s %s" % (shlex.quote(remote), shlex.quote(staged)))
     uid = adb_su(serial, "stat -c %%u %s" % shlex.quote(cache)).stdout.strip()
+    # toybox 的 stat 没有 %C（输出 `?`），chcon 一个 "?" 会失败，root 拷进去的文件
+    # 保留 root 创建时的 SELinux 标签，App 打开时 EACCES（ZipExtractor: open failed:
+    # EACCES → "ZIP file extraction failed"）。回退用 ls -Zd 取 cache 目录的完整
+    # 上下文（含 MCS categories），连同 magisk 子目录一起 chcon。
     ctx = adb_su(serial, "stat -c %%C %s" % shlex.quote(cache)).stdout.strip()
+    if not ctx or ctx == "?":
+        listing = adb_su(serial, "ls -Zd %s" % shlex.quote(cache), check=False).stdout.strip()
+        ctx = listing.split()[0] if listing else ""
     if uid:
         adb_su(serial, "chown %s:%s %s" % (uid, uid, shlex.quote(staged)), check=False)
     adb_su(serial, "chmod 644 " + shlex.quote(staged), check=False)
     if ctx:
         adb_su(serial, "chcon %s %s" % (shlex.quote(ctx), shlex.quote(staged)), check=False)
+        adb_su(serial, "chcon %s %s" % (shlex.quote(ctx), shlex.quote(cache + "/magisk")),
+               check=False)
     info("核心包已放到 App 私有目录: %s (uid=%s, ctx=%s)" % (staged, uid, ctx or "?"))
     return staged
 
@@ -583,6 +833,11 @@ def test_release(serial, core, apk, keep_running=False, direct=None):
         adb_su(serial, 'for p in $(pidof albatross_server); do '
                        '[ "$(readlink /proc/$p/exe 2>/dev/null)" = "%s" ] && kill $p; done' % test_exe,
                check=False)
+        # 上面只认本测试 rootPath 的 exe，覆盖不到别的部署留下的服务
+        # （如 albatross-python 的 /data/local/tmp/albatross_server）。按"谁占着
+        # 默认服务地址"再清一次——否则 Manager 会静默连到它，注入它 set_arch_lib
+        # 指向的旧库（目标 maps 里没有本次核心）。
+        kill_stale_server(serial, DEFAULT_SERVER_ADDRESS)
         time.sleep(1)
         adb_su(serial, "rm -rf " + shlex.quote(test_root), check=False)
     existed = bool((adb_shell(serial, "pm path %s" % MANAGER_PKG, check=False).stdout or "").strip())
@@ -691,6 +946,16 @@ def test_release(serial, core, apk, keep_running=False, direct=None):
             if needle not in line:
                 die("STATUS 缺少 %s: %s" % (needle, line))
         info("STATUS: %s" % line)
+
+        # STATUS 说服务在跑不等于"跑的是我们刚装的那份"：地址被残留服务占着时
+        # Manager 会直接连过去（START_SERVER costMs=0 就是线索）。按监听者 exe
+        # 校验，避免后续注入用残留在别的 set_arch_lib 路径上的旧库。
+        status_addr = status_field(line, "serverAddress")
+        status_root = status_field(line, "rootPath")
+        if status_addr and status_root:
+            verify_server_owner(serial, status_addr, status_root)
+            info("服务端身份校验通过: %s -> %s" % (status_addr,
+                                               status_root.rstrip("/") + "/albatross_server"))
 
         if not app_pid(serial):
             die("测试过程中 Manager 进程退出")
@@ -828,7 +1093,21 @@ def parse_args():
     p.add_argument("--resource", type=Path, help="覆盖 resource 目录（默认 <server-root>/resource）")
     p.add_argument("--out", type=Path, default=manager_root / "build" / "open_source_pack")
     p.add_argument("--core-version", help="核心版本（默认读 <server-root>/VERSION）")
+    p.add_argument("--changelog", type=Path,
+                   help="核心描述来源（默认 <server-root>/Changelog_CN.md 或 Changelog）")
+    p.add_argument("--no-changelog", action="store_true", help="不用 Changelog 生成核心描述")
     p.add_argument("--abis", default=",".join(DEFAULT_ABIS), help="逗号分隔，默认 4 个 ABI")
+    p.add_argument("--update-resource-script", type=Path,
+                   help="打包前先运行资源更新脚本（如框架仓库的 update_resource_release.py）")
+    p.add_argument("--update-resource-arg", action="append", default=[],
+                   help="传给 --update-resource-script 的参数，可重复")
+    p.add_argument("--template-dir", type=Path,
+                   default=manager_root / "script" / "magisk_module",
+                   help="Magisk 模块模板目录（默认本仓库 script/magisk_module）")
+    p.add_argument("--plugin-apk", type=Path,
+                   help="随模块安装的插件 APK（默认取 AlbatrossServer 的 plugin_demo-debug.apk）")
+    p.add_argument("--plugin-package", help="插件包名（默认从 APK 读取）")
+    p.add_argument("--no-plugin", action="store_true", help="不内置插件 APK")
     p.add_argument("--skip-core", action="store_true")
     p.add_argument("--skip-build", action="store_true")
     p.add_argument("--skip-module", action="store_true")
@@ -858,6 +1137,7 @@ def parse_args():
     args.manager_root = args.manager_root.resolve()
     args.server_root = args.server_root.resolve()
     args.resource = (args.resource or (args.server_root / "resource")).resolve()
+    args.template_dir = args.template_dir.resolve()
     args.out = args.out.resolve()
     args.out.mkdir(parents=True, exist_ok=True)
     return args
@@ -867,6 +1147,13 @@ def main():
     args = parse_args()
     print("manager: %s\nserver:  %s\nresource: %s\nout:     %s" % (
         args.manager_root, args.server_root, args.resource, args.out))
+    if args.update_resource_script:
+        script = args.update_resource_script.resolve()
+        if not script.is_file():
+            die("资源更新脚本不存在: %s" % script)
+        info("刷新 AlbatrossServer resource: %s" % script)
+        run([sys.executable, script, *args.update_resource_arg],
+            cwd=args.manager_root, timeout=3600)
     core = None
     apk = None
     module = None

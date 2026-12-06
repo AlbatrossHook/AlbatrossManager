@@ -6,22 +6,12 @@
 MODDIR=${MODDIR:-${0%/*}}
 [ -f "$MODDIR/module_info.sh" ] && . "$MODDIR/module_info.sh"
 
-# 只停本模块启动的服务：设备上可能还有别人/别的模块起的 albatross_server
-STATE_DIR=/data/adb/albatross
-_root=$(cat "$STATE_DIR/root.path" 2>/dev/null)
-[ -n "$_root" ] || _root=/data/local/tmp/albatross/
-case "$_root" in */) ;; *) _root="$_root/" ;; esac
-for _p in $(pidof albatross_server 2>/dev/null | tr -d '\r'); do
-  if [ "$(readlink "/proc/$_p/exe" 2>/dev/null)" = "${_root}albatross_server" ]; then
-    kill "$_p" 2>/dev/null
-  fi
-done
-
-# /data/adb/albatross 是 Albatross 模块共享的状态目录，设备上还有别的 albatross 模块时保留
-if [ ! -d /data/adb/modules/albatross_manager ] &&
-   [ ! -d /data/adb/modules_update/albatross_manager ]; then
-  rm -rf "$STATE_DIR"
+_pid=$(pidof albatross_server 2>/dev/null | tr -d '\r')
+if [ -n "$_pid" ]; then
+  kill $_pid 2>/dev/null
 fi
+
+rm -rf /data/adb/albatross
 
 if [ -n "$MGR_PKG" ]; then
   rm -rf "/data/data/$MGR_PKG/files/magisk" "/storage/emulated/0/Android/data/$MGR_PKG/files/magisk"

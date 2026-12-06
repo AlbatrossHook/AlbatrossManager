@@ -616,11 +616,11 @@ run_setup() {
   if is_on "$INSTALL_MANAGER"; then
     ensure_apk "$MGR_PKG" "$MGR_APK" "AlbatrossManager" || return 1
   fi
-  if is_on "$INSTALL_PLUGIN" && [ -n "$PLUGIN_PKG" ] && [ -n "$PLUGIN_APK" ]; then
-    ensure_apk "$PLUGIN_PKG" "$PLUGIN_APK" "插件" || warn "插件 APK 未装上，继续"
+  if is_on "$INSTALL_PLUGIN"; then
+    ensure_apk "$PLUGIN_PKG" "$PLUGIN_APK" "demo 插件" || warn "插件 APK 未装上，继续"
   fi
   ensure_core || return 1
-  if is_on "$INSTALL_PLUGIN" && [ -n "$PLUGIN_PKG" ] && [ -n "$PLUGIN_APK" ]; then
+  if is_on "$INSTALL_PLUGIN"; then
     ensure_plugin
   fi
   if is_on "$AUTO_START"; then

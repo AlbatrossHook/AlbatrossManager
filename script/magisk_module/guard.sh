@@ -255,8 +255,7 @@ do_begin() {
     _last=$(state_get last_start 0)
     if [ "$_last" != 0 ]; then
       _alive=$(( $(boot_epoch) - _last ))
-      # 负数=开机后时钟被校准/上次记录来自另一个时间基线，不能当成"刚启动就重启"
-      if [ "$_alive" -ge 0 ] && [ "$_alive" -lt "$GUARD_EARLY_REBOOT_SECONDS" ]; then
+      if [ "$_alive" -lt "$GUARD_EARLY_REBOOT_SECONDS" ]; then
         _reason="上次启动后 ${_alive}s 就重启（< ${GUARD_EARLY_REBOOT_SECONDS}s）"
       fi
     else
@@ -342,12 +341,12 @@ do_health() {
   append_event "健康检查失败：$_fail"
   if [ "$_count" = "--count" ]; then
     stop_our_server
-    "$AM" force-stop "${MGR_PKG:-qing.albatross.manager}" >/dev/null 2>&1
+    "$AM" force-stop "${MGR_PKG:-qing.albatross.manager.debug}" >/dev/null 2>&1
     count_bad_boot "健康检查失败：$_fail"
   else
     # 手动触发（now 模式）：只停服务收敛，不动降级档位
     stop_our_server
-    "$AM" force-stop "${MGR_PKG:-qing.albatross.manager}" >/dev/null 2>&1
+    "$AM" force-stop "${MGR_PKG:-qing.albatross.manager.debug}" >/dev/null 2>&1
   fi
   return 1
 }

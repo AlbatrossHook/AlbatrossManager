@@ -34,7 +34,7 @@ mkdir -p "$RUNTIME" 2>/dev/null
 AM=/system/bin/am
 
 MGR_PKG=$(grep -m1 '^MGR_PKG=' "$MODDIR/module_info.sh" 2>/dev/null | cut -d"'" -f2)
-[ -n "$MGR_PKG" ] || MGR_PKG=qing.albatross.manager
+[ -n "$MGR_PKG" ] || MGR_PKG=qing.albatross.manager.debug
 CORE_VERSION=$(grep -m1 '^CORE_VERSION=' "$MODDIR/module_info.sh" 2>/dev/null | cut -d"'" -f2)
 MODULE_VERSION=$(grep -m1 '^MODULE_VERSION=' "$MODDIR/module_info.sh" 2>/dev/null | cut -d"'" -f2)
 
