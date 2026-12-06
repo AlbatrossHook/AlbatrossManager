@@ -132,6 +132,10 @@ public class PluginDetailActivity extends AppCompatActivity {
 
   // 启动插件应用进行配置
   public void launchPluginConfig(OnParamChange onParamChange) {
+    if (currentPlugin.isDexPlugin()) {
+      Toast.makeText(this, getString(R.string.plugin_config_unavailable), Toast.LENGTH_SHORT).show();
+      return;
+    }
     String pluginPackageName = currentPlugin.getPackageName();
     try {
       Intent intent = new Intent("qing.albatross.PluginConfig");
@@ -159,7 +163,14 @@ public class PluginDetailActivity extends AppCompatActivity {
     if (!Objects.equals(param11, params) || currentPlugin.getFlags() != flags) {
       currentPlugin.setParams(params);
       currentPlugin.setFlags(flags);
-      pluginDb.updatePluginParams(currentPlugin, pluginClass, params, flags);
+      PluginDatabaseHelper.ParamUpdateResult update =
+          pluginDb.updatePluginParams(currentPlugin, pluginClass, params, flags);
+      /* DB 已经改了：服务端没接受时设备端仍在用旧 class/参数，必须提示（否则重开页面
+       * 看到的是新值、目标进程跑的是旧配置）。 */
+      if (update.pushState == PluginDatabaseHelper.ParamUpdateResult.PUSH_REJECTED) {
+        Toast.makeText(this, "插件配置已保存，但服务端未接受（需要重连或重新注册插件）",
+            Toast.LENGTH_LONG).show();
+      }
     }
   }
 

@@ -95,6 +95,18 @@
 
         </LinearLayout>
 
+        <!-- 从本地文件安装：插件 apk 或插件 zip（标准 bundle / 容器 legacy zip） -->
+        <Button
+            android:id="@+id/btn_install_from_file"
+            style="@style/ButtonSecondary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="16dp"
+            android:layout_marginTop="8dp"
+            android:text="@string/plugin_install_from_file"
+            android:textSize="13sp" />
+
     </LinearLayout>
 
     <!-- 内容：列表容器（filled，行内自带内边距与反馈） -->

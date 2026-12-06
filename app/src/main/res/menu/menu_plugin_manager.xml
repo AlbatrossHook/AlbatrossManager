@@ -10,5 +10,13 @@
         android:title="@string/add_plugin_menu"
         app:showAsAction="always" />
 
+    <!-- 插件仓库 -->
+    <item
+        android:id="@+id/action_plugin_repo"
+        android:icon="@drawable/ic_repository"
+        android:orderInCategory="2"
+        android:title="@string/plugin_repository"
+        app:showAsAction="always" />
+
 </menu>
     

@@ -82,6 +82,7 @@
     <string name="root_status">Root Status:</string>
     <string name="root_obtained">Root permission obtained</string>
     <string name="root_not_obtained">Root permission not obtained</string>
+    <string name="root_via_server">Root privilege provided by server</string>
     <string name="android_version">Android Version:</string>
     <string name="phone_model">Phone Model:</string>
     
@@ -485,6 +486,12 @@
     <string name="core_init_fail_format">Core init failed: %1$s</string>
     <string name="selinux_enforcing">Enforcing</string>
     <string name="selinux_permissive">Permissive</string>
+    <string name="system_server_stale_warning">system_server still maps the old core (libalbatross_base.so was replaced; the process keeps running the inode loaded at injection time). A new core only affects processes started after the swap; restarting system_server explicitly is required to make it use the new core (never done automatically).</string>
+    <string name="system_server_restart_action">Restart system_server to apply the new core</string>
+    <string name="system_server_restart_title">Restart system_server?</string>
+    <string name="system_server_restart_confirm">This runs stop/start to restart the framework: system_server and all apps will restart, and some ROMs may reboot the whole device or drop adb. It only runs after your confirmation and is never triggered automatically.</string>
+    <string name="system_server_restart_requested">%1$s</string>
+    <string name="system_server_restart_failed">Failed to restart system_server: %1$s</string>
 
     <!-- Broadcast commands / plugin install -->
     <string name="zip_not_found_format">Server package not found: %1$s</string>
@@ -497,4 +504,29 @@
     <string name="plugin_not_added_format">Plugin is not added yet: %1$s</string>
     <string name="plugin_target_required">Targets are required</string>
     <string name="back">Back</string>
+
+    <!-- Plugin repository -->
+    <string name="plugin_repository">Plugin repository</string>
+    <string name="plugin_repo_url_hint">Repository URL (index.json, comma separated)</string>
+    <string name="plugin_repo_save">Save</string>
+    <string name="plugin_repo_refresh">Refresh</string>
+    <string name="plugin_repo_empty">No plugins yet (save a repository URL first)</string>
+    <string name="plugin_repo_install">Install</string>
+    <string name="plugin_repo_update">Update</string>
+    <string name="plugin_repo_installed_short">Installed</string>
+    <string name="plugin_repo_installed">Installed %1$s</string>
+    <string name="plugin_repo_downloading">Downloading…</string>
+    <string name="plugin_repo_install_failed">Failed: %1$s</string>
+    <string name="plugin_config_unavailable">Repository plugins have no config UI</string>
+    <string name="plugin_repo_install_url_hint">Plugin bundle URL (.zip)</string>
+    <string name="plugin_repo_install_url">Install from URL</string>
+    <string name="plugin_repo_url_required">Enter a plugin URL first</string>
+
+    <!-- Install a plugin from a local file (apk / zip; no installed app required) -->
+    <string name="plugin_install_from_file">Install from file (APK / ZIP)</string>
+    <string name="plugin_install_from_file_busy">Importing plugin…</string>
+    <string name="plugin_install_from_file_ok">Plugin imported: %1$s</string>
+    <string name="plugin_install_from_file_failed">Import failed: %1$s</string>
+    <string name="plugin_install_from_file_publish_pending">Artifact not published yet: root or a running server is required and will be retried automatically</string>
+    <string name="plugin_install_from_file_unknown">plugin.bin</string>
 </resources>

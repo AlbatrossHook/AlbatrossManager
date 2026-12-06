@@ -82,6 +82,7 @@
     <string name="root_status">Root状态:</string>
     <string name="root_obtained">已获取Root权限</string>
     <string name="root_not_obtained">未获取Root权限</string>
+    <string name="root_via_server">Root权限由服务端提供</string>
     <string name="android_version">Android版本:</string>
     <string name="phone_model">手机型号:</string>
     
@@ -482,6 +483,12 @@
     <string name="core_init_fail_format">核心初始化失败: %1$s</string>
     <string name="selinux_enforcing">强制 (Enforcing)</string>
     <string name="selinux_permissive">宽容 (Permissive)</string>
+    <string name="system_server_stale_warning">system_server 仍映射旧核心（libalbatross_base.so 已被替换，进程跑的是注入时的旧 inode）。新核心只对重启后新启动的进程生效；要让 system_server 用上新核心，需显式重启它（不会自动执行）。</string>
+    <string name="system_server_restart_action">重启 system_server 使新核心生效</string>
+    <string name="system_server_restart_title">重启 system_server？</string>
+    <string name="system_server_restart_confirm">将执行 stop/start 重启框架：system_server 与所有应用会随之中断/重启，部分 ROM 可能整机重启或断开 adb 连接。此操作只在你确认后执行，不会被自动触发。</string>
+    <string name="system_server_restart_requested">%1$s</string>
+    <string name="system_server_restart_failed">重启 system_server 失败: %1$s</string>
 
     <!-- 广播命令 / 插件安装 -->
     <string name="zip_not_found_format">找不到服务包: %1$s</string>
@@ -494,4 +501,29 @@
     <string name="plugin_not_added_format">插件尚未添加: %1$s</string>
     <string name="plugin_target_required">需要指定目标应用（targets）</string>
     <string name="back">返回</string>
+
+    <!-- 插件仓库 -->
+    <string name="plugin_repository">插件仓库</string>
+    <string name="plugin_repo_url_hint">仓库地址（index.json，可逗号分隔多个）</string>
+    <string name="plugin_repo_save">保存</string>
+    <string name="plugin_repo_refresh">刷新</string>
+    <string name="plugin_repo_empty">暂无插件（先填写并保存仓库地址）</string>
+    <string name="plugin_repo_install">安装</string>
+    <string name="plugin_repo_update">更新</string>
+    <string name="plugin_repo_installed_short">已安装</string>
+    <string name="plugin_repo_installed">已安装 %1$s</string>
+    <string name="plugin_repo_downloading">下载中…</string>
+    <string name="plugin_repo_install_failed">操作失败: %1$s</string>
+    <string name="plugin_config_unavailable">仓库插件没有配置界面</string>
+    <string name="plugin_repo_install_url_hint">插件 bundle URL（.zip）</string>
+    <string name="plugin_repo_install_url">从 URL 安装</string>
+    <string name="plugin_repo_url_required">请先填写插件 URL</string>
+
+    <!-- 从本地文件安装插件（apk / zip，不要求插件是已安装应用） -->
+    <string name="plugin_install_from_file">从文件安装（APK / ZIP）</string>
+    <string name="plugin_install_from_file_busy">正在导入插件…</string>
+    <string name="plugin_install_from_file_ok">插件已导入: %1$s</string>
+    <string name="plugin_install_from_file_failed">导入失败: %1$s</string>
+    <string name="plugin_install_from_file_publish_pending">产物未下发：需要 root 或运行中的服务端，连上后会自动重试</string>
+    <string name="plugin_install_from_file_unknown">plugin.bin</string>
 </resources>

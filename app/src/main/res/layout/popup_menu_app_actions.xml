@@ -84,6 +84,32 @@
 
     </LinearLayout>
 
+    <!-- 进程/组件过滤 -->
+    <LinearLayout
+        android:id="@+id/item_filter"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@drawable/menu_item_background"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="12dp">
+
+        <ImageView
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_marginEnd="12dp"
+            android:src="@drawable/ic_filter"
+            android:contentDescription="过滤图标" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/launch_filter_action"
+            android:textColor="?attr/colorOnSurface"
+            android:textSize="14sp" />
+
+    </LinearLayout>
+
     <!-- 打开 -->
     <LinearLayout
         android:id="@+id/item_open"

@@ -41,6 +41,8 @@ import qing.albatross.manager.model.AppInfo;
  */
 public class AppSelectAdapter extends RecyclerView.Adapter<AppSelectAdapter.ViewHolder> {
   private List<AppInfo> appList;
+  /** pkg -> 过滤提示（只在配置了过滤的规则上出现）。 */
+  private java.util.Map<String, String> ruleFilters;
   private final OnAppSelectListener listener;
   private AppActionListener appActionListener;
   private final AppClickListener clickListener;
@@ -56,6 +58,8 @@ public class AppSelectAdapter extends RecyclerView.Adapter<AppSelectAdapter.View
     void disablePlugin(AppInfo appInfo);
     void closeApp(AppInfo appInfo);
     void openApp(AppInfo appInfo);
+    /** 配置该目标应用的 launch 进程名/组件类型过滤（仅已勾选的规则有意义）。 */
+    void editFilter(AppInfo appInfo);
   }
 
   public interface AppClickListener {
@@ -85,6 +89,14 @@ public class AppSelectAdapter extends RecyclerView.Adapter<AppSelectAdapter.View
     holder.ivIcon.setImageDrawable(appInfo.getAppIcon());
     holder.tvName.setText(appInfo.getAppName());
     holder.tvPackage.setText(appInfo.getPackageName());
+    String filter = ruleFilters == null ? null : ruleFilters.get(appInfo.getPackageName());
+    if (filter == null || filter.isEmpty()) {
+      holder.tvLaunchFilter.setVisibility(View.GONE);
+    } else {
+      holder.tvLaunchFilter.setVisibility(View.VISIBLE);
+      holder.tvLaunchFilter.setText(
+          holder.itemView.getContext().getString(R.string.launch_filter_hint, filter));
+    }
     CheckBox cbSelect = holder.cbSelect;
     boolean selected = appInfo.isSelected();
     cbSelect.setChecked(selected);
@@ -139,6 +151,12 @@ public class AppSelectAdapter extends RecyclerView.Adapter<AppSelectAdapter.View
     notifyDataSetChanged();
   }
 
+  /** 更新每个目标应用的过滤提示（pkg -> 文本）；null/空 map 表示都没有过滤。 */
+  public void setRuleFilters(java.util.Map<String, String> ruleFilters) {
+    this.ruleFilters = ruleFilters;
+    notifyDataSetChanged();
+  }
+
   private void showAppActionsMenu(View anchorView, AppInfo appInfo) {
     Context context = anchorView.getContext();
     View menuView = LayoutInflater.from(context).inflate(R.layout.popup_menu_app_actions, null);
@@ -146,6 +164,7 @@ public class AppSelectAdapter extends RecyclerView.Adapter<AppSelectAdapter.View
     // 获取菜单项
     LinearLayout itemInject = menuView.findViewById(R.id.item_inject);
     LinearLayout itemUnload = menuView.findViewById(R.id.item_unload);
+    LinearLayout itemFilter = menuView.findViewById(R.id.item_filter);
     LinearLayout itemDisable = menuView.findViewById(R.id.item_disable);
     LinearLayout itemOpen = menuView.findViewById(R.id.item_open);
     
@@ -159,6 +178,12 @@ public class AppSelectAdapter extends RecyclerView.Adapter<AppSelectAdapter.View
     itemUnload.setOnClickListener(v -> {
       if (appActionListener != null) {
         appActionListener.disablePlugin(appInfo);
+      }
+    });
+
+    itemFilter.setOnClickListener(v -> {
+      if (appActionListener != null) {
+        appActionListener.editFilter(appInfo);
       }
     });
     
@@ -211,7 +236,7 @@ public class AppSelectAdapter extends RecyclerView.Adapter<AppSelectAdapter.View
     if (menuHeight <= 0) {
       // 估算弹出菜单的高度（根据菜单项数量）
       float density = context.getResources().getDisplayMetrics().density;
-      menuHeight = (int) ((4 * 48 + 16) * density); // 4个菜单项 * 48dp + padding
+      menuHeight = (int) ((5 * 48 + 16) * density); // 5个菜单项 * 48dp + padding
     }
     
     // 计算锚点下方剩余空间
@@ -236,6 +261,7 @@ public class AppSelectAdapter extends RecyclerView.Adapter<AppSelectAdapter.View
     TextView tvName;
     TextView tvPackage;
     TextView tvTag;
+    TextView tvLaunchFilter;
     TextView tvMoreActions;
     CheckBox cbSelect;
 
@@ -244,6 +270,7 @@ public class AppSelectAdapter extends RecyclerView.Adapter<AppSelectAdapter.View
       ivIcon = itemView.findViewById(R.id.iv_app_icon);
       tvName = itemView.findViewById(R.id.tv_app_name);
       tvPackage = itemView.findViewById(R.id.tv_package_name);
+      tvLaunchFilter = itemView.findViewById(R.id.tv_launch_filter);
       cbSelect = itemView.findViewById(R.id.cb_select);
       tvTag = itemView.findViewById(R.id.tv_app_tag);
       tvMoreActions = itemView.findViewById(R.id.tv_more_actions);

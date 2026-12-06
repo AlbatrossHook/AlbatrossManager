@@ -74,6 +74,17 @@
             style="@style/TextCaption"
             android:maxLines="1"
             android:ellipsize="middle" />
+
+        <TextView
+            android:id="@+id/tv_launch_filter"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            style="@style/TextCaption"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:textColor="?attr/colorPrimary"
+            android:visibility="gone" />
     </LinearLayout>
 
     <com.google.android.material.button.MaterialButton

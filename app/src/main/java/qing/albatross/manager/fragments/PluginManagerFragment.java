@@ -39,6 +39,7 @@ import java.util.List;
 import qing.albatross.manager.R;
 import qing.albatross.manager.activity.PluginDetailActivity;
 import qing.albatross.manager.activity.PluginListActivity;
+import qing.albatross.manager.activity.PluginRepositoryActivity;
 import qing.albatross.manager.adapter.PluginAdapter;
 import qing.albatross.manager.data.Plugin;
 import qing.albatross.manager.data.PluginDatabaseHelper;
@@ -127,6 +128,10 @@ public class PluginManagerFragment extends Fragment {
   public boolean onOptionsItemSelected(@NonNull MenuItem item) {
     if (item.getItemId() == R.id.action_add_plugin) {
       Intent intent = new Intent(requireContext(), PluginListActivity.class);
+      startActivity(intent);
+      return true;
+    } else if (item.getItemId() == R.id.action_plugin_repo) {
+      Intent intent = new Intent(requireContext(), PluginRepositoryActivity.class);
       startActivity(intent);
       return true;
     } else if (item.getItemId() == android.R.id.home) {

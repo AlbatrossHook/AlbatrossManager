@@ -3,6 +3,7 @@
 
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <queries>
         <intent>
@@ -15,6 +16,7 @@
         android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher"
         android:label="${appName}"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:name=".AlbatrossApplication"
@@ -29,6 +31,7 @@
             </intent-filter>
         </activity>
         <activity  android:name=".activity.PluginListActivity" />
+        <activity android:name=".activity.PluginRepositoryActivity" />
         <activity android:name=".activity.PluginDetailActivity" />
         <activity android:name=".activity.AppDetailActivity"/>
 
@@ -45,6 +48,7 @@
                 <action android:name="qing.albatross.manager.action.LOAD_CORE" />
                 <action android:name="qing.albatross.manager.action.START_SERVER" />
                 <action android:name="qing.albatross.manager.action.STOP_SERVER" />
+                <action android:name="qing.albatross.manager.action.RESTART_SYSTEM_SERVER" />
                 <action android:name="qing.albatross.manager.action.INSTALL_PLUGIN" />
                 <action android:name="qing.albatross.manager.action.SET_RULE" />
                 <action android:name="qing.albatross.manager.action.SET_OPTION" />
@@ -60,6 +64,11 @@
                 <action android:name="qing.albatross.manager.action.DELETE_PLUGIN" />
                 <action android:name="qing.albatross.manager.action.SET_PLUGIN_PARAMS" />
                 <action android:name="qing.albatross.manager.action.SYNC_PLUGINS" />
+                <action android:name="qing.albatross.manager.action.SET_PLUGIN_REPO" />
+                <action android:name="qing.albatross.manager.action.PLUGIN_REPO_LIST" />
+                <action android:name="qing.albatross.manager.action.INSTALL_PLUGIN_FROM_REPO" />
+                <action android:name="qing.albatross.manager.action.INSTALL_PLUGIN_FROM_URL" />
+                <action android:name="qing.albatross.manager.action.INSTALL_PLUGIN_FROM_FILE" />
                 <action android:name="qing.albatross.manager.action.OPEN_APP" />
                 <action android:name="qing.albatross.manager.action.FORCE_STOP_APP" />
                 <action android:name="qing.albatross.manager.action.FREEZE_APP" />

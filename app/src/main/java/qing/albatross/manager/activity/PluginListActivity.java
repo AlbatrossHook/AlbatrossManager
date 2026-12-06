@@ -22,15 +22,19 @@ import static qing.albatross.manager.data.Const.ALBATROSS_PLUGIN_KEY;
 import static qing.albatross.manager.data.Const.ALBATROSS_PLUGIN_NAME;
 import static qing.albatross.manager.data.Const.ALBATROSS_PLUGIN_SUPPORT_APPS;
 
+import android.app.Activity;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.ArraySet;
+import android.util.Log;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -39,12 +43,15 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.ActionBar;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -57,10 +64,14 @@ import qing.albatross.manager.adapter.PluginListAdapter;
 import qing.albatross.manager.data.Plugin;
 import qing.albatross.manager.data.PluginDatabaseHelper;
 import qing.albatross.manager.model.AppInfo;
+import qing.albatross.manager.plugin.PluginArtifacts;
 import qing.albatross.manager.plugin.PluginDelegate;
+import qing.albatross.manager.plugin.PluginFileInstaller;
+import qing.albatross.manager.plugin.PluginInstallResult;
 
 public class PluginListActivity extends AppCompatActivity {
 
+  private static final String TAG = "PluginListActivity";
 
   private RecyclerView recyclerView;
   private PluginListAdapter adapter;
@@ -76,6 +87,18 @@ public class PluginListActivity extends AppCompatActivity {
   private final ExecutorService executor = Executors.newSingleThreadExecutor();
   private final Handler handler = new Handler(Looper.getMainLooper());
   private final Set<AppInfo> toAddPlugin = new ArraySet<>();
+
+  /** SAF 选插件 apk / zip：按内容识别（apk 本身就是 zip，扩展名不可靠）。 */
+  private final ActivityResultLauncher<Intent> filePickerLauncher = registerForActivityResult(
+      new ActivityResultContracts.StartActivityForResult(), result -> {
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+          return;
+        }
+        Uri uri = result.getData().getData();
+        if (uri != null) {
+          installFromFile(uri);
+        }
+      });
 
   @Override
   protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -114,6 +137,80 @@ public class PluginListActivity extends AppCompatActivity {
     Button addPluginBtn = findViewById(R.id.btn_add_selected);
     addPluginBtn.setOnClickListener(v -> {
       addPlugin();
+    });
+
+    Button installFromFileBtn = findViewById(R.id.btn_install_from_file);
+    installFromFileBtn.setOnClickListener(v -> pickPluginFile());
+  }
+
+  /** 选一个插件 apk 或插件 zip；不需要 root 就能选与导入。 */
+  private void pickPluginFile() {
+    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+    intent.addCategory(Intent.CATEGORY_OPENABLE);
+    intent.setType("*/*");
+    intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+        "application/zip",
+        "application/vnd.android.package-archive",
+        "application/octet-stream"});
+    try {
+      filePickerLauncher.launch(intent);
+    } catch (Exception e) {
+      Log.e(TAG, "no file picker", e);
+      Toast.makeText(this, getString(R.string.plugin_install_from_file_failed, e.toString()),
+          Toast.LENGTH_LONG).show();
+    }
+  }
+
+  /** 把选中的 content:// 落成临时文件后交给 {@link PluginFileInstaller}。 */
+  private void installFromFile(Uri uri) {
+    String displayName = PluginFileInstaller.displayName(this, uri);
+    String safeName = PluginFileInstaller.sanitizeFileName(displayName,
+        getString(R.string.plugin_install_from_file_unknown));
+    File incomingDir = new File(getCacheDir(), "plugin-import/" + System.currentTimeMillis());
+    File target = new File(incomingDir, safeName);
+    progressBar.setVisibility(View.VISIBLE);
+    Toast.makeText(this, getString(R.string.plugin_install_from_file_busy), Toast.LENGTH_SHORT)
+        .show();
+    executor.execute(() -> {
+      PluginInstallResult result = null;
+      Throwable failure = null;
+      try {
+        PluginFileInstaller.copyUri(this, uri, target);
+        /* enable=true 只对**新行**生效：重新导入已在库里的插件时沿用它的启用状态
+         * （见 PluginFileInstaller#resolveEnabled），不能把用户禁用过的插件悄悄打开。 */
+        result = PluginFileInstaller.install(this, target, displayName, null, true, false, null);
+      } catch (Throwable e) {
+        failure = e;
+        Log.e(TAG, "install from file failed: " + uri, e);
+      } finally {
+        PluginArtifacts.deleteRecursive(incomingDir);
+      }
+      final PluginInstallResult outcome = result;
+      final Throwable error = failure;
+      handler.post(() -> {
+        if (isFinishing() || isDestroyed()) {
+          return;
+        }
+        progressBar.setVisibility(View.GONE);
+        if (outcome != null && outcome.ok) {
+          String label = outcome.pluginName + "@" + outcome.version + " (" + outcome.kind + ")";
+          Toast.makeText(this, getString(R.string.plugin_install_from_file_ok, label),
+              Toast.LENGTH_SHORT).show();
+          if (!outcome.published) {
+            Toast.makeText(this,
+                getString(R.string.plugin_install_from_file_publish_pending),
+                Toast.LENGTH_LONG).show();
+          }
+          // 刷新"已添加"状态；新插件可能不在已安装列表里（副本形态）
+          loadAppList();
+          return;
+        }
+        String detail = outcome == null
+            ? (error == null ? "failed" : error.toString())
+            : outcome.error;
+        Toast.makeText(this, getString(R.string.plugin_install_from_file_failed, detail),
+            Toast.LENGTH_LONG).show();
+      });
     });
   }
 

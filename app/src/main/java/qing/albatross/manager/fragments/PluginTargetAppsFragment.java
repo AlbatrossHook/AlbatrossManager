@@ -43,8 +43,12 @@ import androidx.fragment.app.Fragment;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -54,8 +58,10 @@ import qing.albatross.manager.adapter.AppSelectAdapter;
 import qing.albatross.manager.data.Plugin;
 import qing.albatross.manager.data.PluginRuleDatabaseHelper;
 import qing.albatross.manager.model.AppInfo;
+import qing.albatross.manager.plugin.PluginArtifacts;
 import qing.albatross.manager.plugin.PluginDelegate;
 import qing.albatross.manager.utils.AppUtils;
+import qing.albatross.manager.utils.LaunchFilterSpec;
 import qing.albatross.manager.utils.ServerManager;
 
 public class PluginTargetAppsFragment extends Fragment {
@@ -138,8 +144,9 @@ public class PluginTargetAppsFragment extends Fragment {
         // 注入操作
         if (isRunning) {
           try {
-            ApplicationInfo targetInfo = getContext().getPackageManager().getApplicationInfo(pluginPackage, 0);
-            String res = PluginDelegate.injectPlugin(appInfo.getPackageName(), targetInfo.sourceDir, plugin.getClassName(), plugin.getParams(), plugin.getFlags());
+            String pluginDex = PluginArtifacts.dexPath(getContext(), plugin);
+            String res = PluginDelegate.injectPlugin(appInfo.getPackageName(), pluginDex,
+                plugin.getLibPath(), plugin.getClassName(), plugin.getParams(), plugin.getFlags());
             if (res == null) {
               Toast.makeText(getContext(), getString(R.string.injection_successful), Toast.LENGTH_SHORT).show();
             } else {
@@ -184,6 +191,11 @@ public class PluginTargetAppsFragment extends Fragment {
         } catch (Exception e) {
           Toast.makeText(getContext(), getString(R.string.open_app_failed, e.getMessage()), Toast.LENGTH_SHORT).show();
         }
+      }
+
+      @Override
+      public void editFilter(AppInfo appInfo) {
+        showFilterDialog(appInfo);
       }
     }, appInfo -> {
       // 在列表项点击事件中添加
@@ -232,8 +244,10 @@ public class PluginTargetAppsFragment extends Fragment {
       }
       // 初始过滤（不显示系统应用）
       filterApps("", showSystemApps);
+      Map<String, String> filterHints = buildFilterHints();
       // 更新UI
       requireActivity().runOnUiThread(() -> {
+        adapter.setRuleFilters(filterHints);
         progressBar.setVisibility(View.GONE);
         updateEmptyState();
       });
@@ -337,10 +351,81 @@ public class PluginTargetAppsFragment extends Fragment {
           }
         }
       }
+      Map<String, String> filterHints = buildFilterHints();
       recyclerView.post(() -> {
+        adapter.setRuleFilters(filterHints);
         adapter.notifyDataSetChanged();
       });
     });
+  }
+
+  /** 弹出「进程名 / 组件类型」过滤编辑框；只对已勾选（已有规则）的目标生效。 */
+  private void showFilterDialog(AppInfo appInfo) {
+    if (!appInfo.isSelected()) {
+      Toast.makeText(getContext(), getString(R.string.launch_filter_requires_selection),
+          Toast.LENGTH_SHORT).show();
+      return;
+    }
+    if (PKG_SYSTEM_SERVER.equals(appInfo.getPackageName())) {
+      /* system_server 伪目标是「立即加载进 system_server」，不走 launch 拦截，过滤无意义 */
+      Toast.makeText(getContext(), getString(R.string.launch_filter_system_server),
+          Toast.LENGTH_SHORT).show();
+      return;
+    }
+    View view = LayoutInflater.from(getContext()).inflate(R.layout.dialog_launch_filter, null);
+    EditText etProcesses = view.findViewById(R.id.et_processes);
+    EditText etTypes = view.findViewById(R.id.et_component_types);
+    PluginRuleDatabaseHelper.Rule rule = ruleDb.getRule(plugin, appInfo.getPackageName());
+    if (rule != null) {
+      etProcesses.setText(rule.processes);
+      etTypes.setText(rule.componentTypes);
+    }
+    new MaterialAlertDialogBuilder(requireContext())
+        .setTitle(getString(R.string.launch_filter_title, appInfo.getAppName()))
+        .setView(view)
+        .setPositiveButton(android.R.string.ok, (dialog, which) -> {
+          String processes = trimToNull(etProcesses.getText().toString());
+          String componentTypes = trimToNull(etTypes.getText().toString());
+          String error = LaunchFilterSpec.validate(processes, componentTypes);
+          if (error != null) {
+            Toast.makeText(getContext(), error, Toast.LENGTH_LONG).show();
+            return;
+          }
+          boolean applied = ruleDb.updateRuleFilters(plugin, appInfo.getPackageName(), processes, componentTypes);
+          /* 旧核心包/旧 agent 会在这里返回 false：必须提示"没下发"，不能显示"已保存" */
+          Toast.makeText(getContext(),
+              getString(applied ? R.string.launch_filter_saved : R.string.launch_filter_not_applied),
+              applied ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
+          adapter.setRuleFilters(buildFilterHints());
+        })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  /** 读当前插件的规则，生成 pkg -> 过滤提示（P:进程名 T:组件类型）。 */
+  private Map<String, String> buildFilterHints() {
+    Map<String, String> hints = new HashMap<>();
+    for (PluginRuleDatabaseHelper.Rule rule : ruleDb.getRules(pluginPackage)) {
+      if (!rule.hasFilter())
+        continue;
+      StringBuilder builder = new StringBuilder();
+      if (rule.processes != null && !rule.processes.isEmpty())
+        builder.append("P:").append(rule.processes);
+      if (rule.componentTypes != null && !rule.componentTypes.isEmpty()) {
+        if (builder.length() > 0)
+          builder.append(' ');
+        builder.append("T:").append(rule.componentTypes);
+      }
+      hints.put(rule.targetPackage, builder.toString());
+    }
+    return hints;
+  }
+
+  private static String trimToNull(String value) {
+    if (value == null)
+      return null;
+    String trimmed = value.trim();
+    return trimmed.isEmpty() ? null : trimmed;
   }
 
   private void filterApps(String query, boolean showSystem) {
