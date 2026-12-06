@@ -26,7 +26,6 @@ import android.content.pm.ResolveInfo;
 import android.content.pm.Signature;
 import android.os.Build;
 import android.os.Bundle;
-import android.util.Log;
 
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -175,8 +174,6 @@ public class AppUtils {
   }
 
 
-  private static final String TAG = "AppUtils";
-
   /**
    * 获取应用签名的哈希值
    */
@@ -230,52 +227,37 @@ public class AppUtils {
   }
 
   /**
-   * 强制停止应用（需要Root权限）
+   * 强制停止应用（需要 root：已连服务端时走服务端 shell，否则回退本机 su）
    */
   public static boolean forceStopApp(Context context, String packageName) {
     PluginDelegate.ensureConnected(ServerDatabaseHelper.getInstance(context), context);
     PluginDelegate delegate = PluginDelegate.get();
-    if (delegate != null) {
-      if (delegate.forceStopApp(packageName))
-        return true;
-    }
-    if (!ServerManager.getInstance(context).isDeviceRooted()) {
-      Log.e(TAG, "没有Root权限，无法强制停止应用");
-      return false;
+    if (delegate != null && delegate.forceStopApp(packageName)) {
+      return true;
     }
     return ServerManager.getInstance(context).runSuChecked("am force-stop " + packageName);
   }
 
   /**
-   * 冻结应用（需要Root权限）
+   * 冻结应用（需要 root：已连服务端时走服务端 shell，否则回退本机 su）
    */
   public static boolean freezeApp(Context context, String packageName) {
     PluginDelegate.ensureConnected(ServerDatabaseHelper.getInstance(context), context);
     PluginDelegate delegate = PluginDelegate.get();
-    if (delegate != null) {
-      if (delegate.freezeApp(packageName))
-        return true;
-    }
-    if (!ServerManager.getInstance(context).isDeviceRooted()) {
-      Log.e(TAG, "没有Root权限，无法冻结应用");
-      return false;
+    if (delegate != null && delegate.freezeApp(packageName)) {
+      return true;
     }
     return ServerManager.getInstance(context).runSuChecked("pm disable " + packageName);
   }
 
   /**
-   * 解冻应用（需要Root权限）
+   * 解冻应用（需要 root：已连服务端时走服务端 shell，否则回退本机 su）
    */
   public static boolean unfreezeApp(Context context, String packageName) {
     PluginDelegate.ensureConnected(ServerDatabaseHelper.getInstance(context), context);
     PluginDelegate delegate = PluginDelegate.get();
-    if (delegate != null) {
-      if (delegate.unfreezeApp(packageName))
-        return true;
-    }
-    if (!ServerManager.getInstance(context).isDeviceRooted()) {
-      Log.e(TAG, "没有Root权限，无法解冻应用");
-      return false;
+    if (delegate != null && delegate.unfreezeApp(packageName)) {
+      return true;
     }
     return ServerManager.getInstance(context).runSuChecked("pm enable " + packageName);
   }

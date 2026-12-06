@@ -21,21 +21,35 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.util.Log;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
+import qing.albatross.manager.client.ShellExecResult;
 import qing.albatross.manager.data.ConfigManager;
 import qing.albatross.manager.data.PluginDatabaseHelper;
 import qing.albatross.manager.data.PluginRuleDatabaseHelper;
 import qing.albatross.manager.data.ServerDatabaseHelper;
+import qing.albatross.manager.plugin.PluginArtifacts;
+import qing.albatross.manager.plugin.PluginBundleInstaller;
 import qing.albatross.manager.plugin.PluginDelegate;
+import qing.albatross.manager.plugin.PluginFileInstaller;
+import qing.albatross.manager.plugin.PluginInstallResult;
 import qing.albatross.manager.plugin.PluginInstaller;
+import qing.albatross.manager.plugin.PluginRepositoryClient;
 import qing.albatross.manager.utils.AppUtils;
 import qing.albatross.manager.utils.CoreBootstrap;
 import qing.albatross.manager.utils.CoreInstaller;
@@ -44,6 +58,7 @@ import qing.albatross.manager.utils.LogUtils;
 import qing.albatross.manager.utils.RuntimeOptions;
 import qing.albatross.manager.utils.SELinuxManager;
 import qing.albatross.manager.utils.ServerManager;
+import qing.albatross.manager.utils.SystemServerStaleDetector;
 import qing.albatross.manager.utils.SystemUtils;
 
 /**
@@ -66,6 +81,9 @@ public class ManagerCommandReceiver extends BroadcastReceiver {
   public static final String ACTION_LOAD_CORE = PREFIX + "LOAD_CORE";
   public static final String ACTION_START_SERVER = PREFIX + "START_SERVER";
   public static final String ACTION_STOP_SERVER = PREFIX + "STOP_SERVER";
+  // 显式重启 system_server（换核心后让新库生效）；只由用户确认或显式广播触发，
+  // 任何自动化流程都不应调用（会重启框架/应用，部分 ROM 整机重启）。
+  public static final String ACTION_RESTART_SYSTEM_SERVER = PREFIX + "RESTART_SYSTEM_SERVER";
   public static final String ACTION_INSTALL_PLUGIN = PREFIX + "INSTALL_PLUGIN";
   public static final String ACTION_SET_RULE = PREFIX + "SET_RULE";
   public static final String ACTION_SET_OPTION = PREFIX + "SET_OPTION";
@@ -87,8 +105,24 @@ public class ManagerCommandReceiver extends BroadcastReceiver {
   public static final String ACTION_FREEZE_APP = PREFIX + "FREEZE_APP";
   public static final String ACTION_UNFREEZE_APP = PREFIX + "UNFREEZE_APP";
   public static final String ACTION_APP_INFO = PREFIX + "APP_INFO";
+  // 插件仓库：配置地址、列出可用插件、从仓库安装
+  public static final String ACTION_SET_PLUGIN_REPO = PREFIX + "SET_PLUGIN_REPO";
+  public static final String ACTION_PLUGIN_REPO_LIST = PREFIX + "PLUGIN_REPO_LIST";
+  public static final String ACTION_INSTALL_PLUGIN_FROM_REPO = PREFIX + "INSTALL_PLUGIN_FROM_REPO";
+  public static final String ACTION_INSTALL_PLUGIN_FROM_URL = PREFIX + "INSTALL_PLUGIN_FROM_URL";
+  // 本地文件安装（插件 apk / 标准 bundle zip / 容器 legacy zip），按内容自动识别
+  public static final String ACTION_INSTALL_PLUGIN_FROM_FILE = PREFIX + "INSTALL_PLUGIN_FROM_FILE";
 
   private static final ExecutorService executor = Executors.newSingleThreadExecutor();
+  // goAsync 只是把工作挪出主线程，广播仍受系统超时约束（前台队列 ~10s）：
+  // 慢命令（INSTALL_CORE 解压大 zip / OPEN_APP 3s+5s 轮询 / START_SERVER 等
+  // 服务冷启动）或单线程队列前面积压，都会让后续广播在窗口内跑不完 ⇒ ANR
+  // 杀进程 ⇒ 自动重启风暴（bug-manager-broadcast-anr-restart-storm-20261020）。
+  // 看门狗在窗口内未完成时先 finish() 释放广播义务，命令继续执行，结果照常
+  // 走 logcat 上报（调用方只读 logcat 的 success/failed 行，不吃广播返回值）。
+  private static final ScheduledExecutorService anrGuardExecutor =
+      Executors.newSingleThreadScheduledExecutor();
+  private static final long ANR_GUARD_MS = 8000L;
 
   @Override
   public void onReceive(Context context, Intent intent) {
@@ -100,11 +134,23 @@ public class ManagerCommandReceiver extends BroadcastReceiver {
     //命令可能要解压/拷贝大文件，不能在广播回调里同步做完
     final PendingResult pendingResult = goAsync();
     final Intent data = new Intent(intent);
+    final AtomicBoolean released = new AtomicBoolean(false);
+    final ScheduledFuture<?> guard = anrGuardExecutor.schedule(() -> {
+      if (released.compareAndSet(false, true)) {
+        Log.w(TAG, "MANAGER_ACTION slow: action=" + shortAction(action)
+            + " still running, broadcast released early to avoid ANR");
+        try {
+          pendingResult.finish();
+        } catch (Throwable ignore) {
+        }
+      }
+    }, ANR_GUARD_MS, TimeUnit.MILLISECONDS);
     executor.execute(() -> {
       String detail = null;
       String error = null;
       Log.i(TAG, "MANAGER_ACTION start: action=" + shortAction(action) + extraSummary(data));
       try {
+        ensureCoreForAction(appContext, action);
         detail = handle(appContext, action, data);
       } catch (Throwable e) {
         Log.e(TAG, "MANAGER_ACTION exception: action=" + shortAction(action), e);
@@ -120,12 +166,51 @@ public class ManagerCommandReceiver extends BroadcastReceiver {
         } else {
           Log.e(TAG, "MANAGER_ACTION failed: action=" + shortAction(action) + ", error=" + error);
         }
-        try {
-          pendingResult.finish();
-        } catch (Throwable ignore) {
+        guard.cancel(false);
+        if (released.compareAndSet(false, true)) {
+          try {
+            pendingResult.finish();
+          } catch (Throwable ignore) {
+          }
         }
       }
     });
+  }
+
+  /**
+   * 广播拉起的新进程（Manager 被系统回收后）里核心还没加载。此时任何
+   * PluginDelegate/PluginConnection 调用都会失败——PluginConnection 的静态初始化
+   * 还会因拿不到 agent dex 的类被永久钉成 erroneous，后续 LOAD_CORE 也救不回来。
+   * 所以除"管理核心版本/纯配置/纯包信息"的动作外，先在本进程补加载核心；失败继续，
+   * 由具体动作给出自己的错误。
+   */
+  private static void ensureCoreForAction(Context context, String action) {
+    if (CoreBootstrap.isCoreLoaded())
+      return;
+    switch (action) {
+      /* 这些动作要么自己加载核心，要么要换当前核心版本：提前加载会让 coreLoaded
+       * 一直为 true，后续 LOAD_CORE 跳过 patchClassLoader，新版本 dex 进不来。 */
+      case ACTION_INSTALL_CORE:
+      case ACTION_LOAD_CORE:
+      case ACTION_SELECT_CORE:
+      case ACTION_DELETE_CORE:
+      /* 纯配置/包信息，不需要核心；同进程后续 LOAD_CORE 还要按新配置加载。 */
+      case ACTION_SET_ROOT_PATH:
+      case ACTION_SET_SERVER_ADDRESS:
+      case ACTION_SET_SU_PATH:
+      case ACTION_APP_INFO:
+        /* 只读状态查询：不能先补加载核心，否则 coreLoaded= 变成自证（runner 的
+         * STATUS 断言恒真），损坏核心还会在"诊断查询"里把 Manager 带崩。 */
+      case ACTION_STATUS:
+        return;
+      default:
+        break;
+    }
+    CoreBootstrap.Result result = CoreBootstrap.load(context);
+    if (!result.ok) {
+      Log.w(TAG, "MANAGER_ACTION core load failed: action=" + shortAction(action) +
+          ", error=" + result.error);
+    }
   }
 
   /**
@@ -153,14 +238,27 @@ public class ManagerCommandReceiver extends BroadcastReceiver {
         if (!result.ok) {
           return "!" + result.error;
         }
-        return "features=" + result.features + ", serverConnected=" + result.connected;
+        // LOAD_CORE 不部署核心，但界面/脚本会在换核心后紧接着做它：顺带刷新
+        // system_server 映射状态（是否还跑旧库），STATUS 才有可信缓存。
+        SystemServerStaleDetector.Result stale = SystemServerStaleDetector.check(context, true);
+        return "features=" + result.features + ", serverConnected=" + result.connected
+            + ", systemServerStale=" + SystemServerStaleDetector.staleFieldValue(stale);
       }
       case ACTION_START_SERVER: {
         ServerManager serverManager = ServerManager.getInstance(context);
         if (!serverManager.startServer()) {
           return "!start server fail";
         }
-        return "costMs=" + serverManager.getLastStartCostMs();
+        // START_SERVER 是唯一会把选中核心部署到 rootPath 的动作：部署完成后立刻
+        // 探测 system_server 是否还映射旧 inode（rename 后 maps 行尾是 (deleted)）。
+        SystemServerStaleDetector.Result stale = SystemServerStaleDetector.check(context, true);
+        return "costMs=" + serverManager.getLastStartCostMs()
+            + ", systemServerStale=" + SystemServerStaleDetector.staleFieldValue(stale);
+      }
+      case ACTION_RESTART_SYSTEM_SERVER: {
+        ServerManager.SystemServerRestartResult result =
+            ServerManager.getInstance(context).restartSystemServer();
+        return result.ok ? result.detail : "!" + result.error;
       }
       case ACTION_STOP_SERVER: {
         ServerManager serverManager = ServerManager.getInstance(context);
@@ -182,7 +280,7 @@ public class ManagerCommandReceiver extends BroadcastReceiver {
         }
         return "plugin=" + result.packageName + ", class=" + result.className +
             ", id=" + result.pluginId + ", targets=" + result.targetCount +
-            ", serverSynced=" + result.synced;
+            ", serverSynced=" + result.synced + ", registered=" + result.registered;
       }
       case ACTION_SET_PLUGIN_ENABLED: {
         String pkg = intent.getStringExtra("package");
@@ -195,7 +293,8 @@ public class ManagerCommandReceiver extends BroadcastReceiver {
           return "!" + result.error;
         }
         return "plugin=" + result.packageName + ", enabled=" + intent.getBooleanExtra("enable", true) +
-            ", targets=" + result.targetCount + ", serverSynced=" + result.synced;
+            ", targets=" + result.targetCount + ", serverSynced=" + result.synced
+            + ", registered=" + result.registered;
       }
       case ACTION_DELETE_PLUGIN: {
         String pkg = intent.getStringExtra("package");
@@ -223,6 +322,157 @@ public class ManagerCommandReceiver extends BroadcastReceiver {
       case ACTION_SYNC_PLUGINS: {
         boolean synced = PluginInstaller.sync(context);
         return synced ? "plugins synced to server" : "!sync fail(server not running?)";
+      }
+      case ACTION_SET_PLUGIN_REPO: {
+        String url = intent.getStringExtra("url");
+        if (url == null) {
+          return "!missing extra: url";
+        }
+        ConfigManager.getInstance(context).savePluginRepoUrl(url.trim());
+        return "pluginRepo=" + (url.trim().isEmpty() ? "-" : url.trim());
+      }
+      case ACTION_PLUGIN_REPO_LIST: {
+        String url = intent.getStringExtra("url");
+        if (url == null) {
+          url = ConfigManager.getInstance(context).getPluginRepoUrl();
+        }
+        boolean refresh = intent.getBooleanExtra("refresh", false);
+        String query = intent.getStringExtra("query");
+        try {
+          List<PluginRepositoryClient.Entry> entries =
+              PluginRepositoryClient.list(context, url, refresh);
+          Set<String> seen = new HashSet<>();
+          StringBuilder builder = new StringBuilder();
+          int count = 0;
+          for (PluginRepositoryClient.Entry entry : entries) {
+            if (query != null && !query.isEmpty()
+                && !entry.name.contains(query)
+                && (entry.description == null || !entry.description.contains(query))) {
+              continue;
+            }
+            if (!seen.add(entry.name)) {
+              continue;
+            }
+            if (count++ > 0) {
+              builder.append("; ");
+            }
+            builder.append(entry.name).append('@').append(entry.version)
+                .append(" repo=").append(entry.repo);
+          }
+          return "count=" + count + ", plugins=" + builder;
+        } catch (IOException e) {
+          return "!" + e.getMessage();
+        }
+      }
+      case ACTION_INSTALL_PLUGIN_FROM_REPO: {
+        String name = intent.getStringExtra("name");
+        if (name == null) {
+          return "!missing extra: name";
+        }
+        String version = intent.getStringExtra("version");
+        String url = intent.getStringExtra("url");
+        if (url == null) {
+          url = ConfigManager.getInstance(context).getPluginRepoUrl();
+        }
+        List<String> targets = split(intent.getStringExtra("targets"));
+        boolean enable = intent.getBooleanExtra("enable", true);
+        try {
+          List<PluginRepositoryClient.Entry> entries =
+              PluginRepositoryClient.list(context, url, true);
+          PluginRepositoryClient.Entry selected = null;
+          for (PluginRepositoryClient.Entry entry : entries) {
+            if (!entry.name.equals(name)) {
+              continue;
+            }
+            if (version != null && !version.equals(entry.version)) {
+              continue;
+            }
+            if (selected == null
+                || PluginRepositoryClient.compareVersions(entry.version, selected.version) > 0) {
+              selected = entry;
+            }
+          }
+          if (selected == null) {
+            return "!plugin not found in repository: " + name
+                + (version != null ? "@" + version : "");
+          }
+          PluginBundleInstaller.Result result =
+              PluginBundleInstaller.install(context, selected, targets, enable);
+          if (!result.ok) {
+            return "!" + result.error;
+          }
+          return "plugin=" + result.pluginName + ", package=" + result.packageName
+              + ", version=" + result.version + ", kind=" + result.kind
+              + ", id=" + result.pluginId + ", targets=" + result.targets
+              + ", serverSynced=" + result.synced + ", registered=" + result.registered;
+        } catch (IOException e) {
+          return "!" + e.getMessage();
+        }
+      }
+      case ACTION_INSTALL_PLUGIN_FROM_URL: {
+        String url = intent.getStringExtra("url");
+        if (url == null) {
+          return "!missing extra: url";
+        }
+        List<String> targets = split(intent.getStringExtra("targets"));
+        boolean enable = intent.getBooleanExtra("enable", true);
+        try {
+          PluginBundleInstaller.Result result =
+              PluginBundleInstaller.installUrl(context, url, targets, enable);
+          if (!result.ok) {
+            return "!" + result.error;
+          }
+          return "plugin=" + result.pluginName + ", package=" + result.packageName
+              + ", version=" + result.version + ", kind=" + result.kind
+              + ", id=" + result.pluginId + ", targets=" + result.targets
+              + ", serverSynced=" + result.synced + ", registered=" + result.registered;
+        } catch (IOException e) {
+          return "!" + e.getMessage();
+        }
+      }
+      case ACTION_INSTALL_PLUGIN_FROM_FILE: {
+        // path 指向设备上的插件 apk / zip；uri 支持 content://（调用方需带读授权）
+        String location = intent.getStringExtra("path");
+        if (location == null) {
+          location = intent.getStringExtra("uri");
+        }
+        if (location == null) {
+          return "!missing extra: path";
+        }
+        List<String> targets = split(intent.getStringExtra("targets"));
+        boolean enable = intent.getBooleanExtra("enable", true);
+        boolean force = intent.getBooleanExtra("force", false);
+        String className = intent.getStringExtra("class");
+        File temporary = null;
+        try {
+          File file;
+          if (location.startsWith("content://") || location.startsWith("file://")) {
+            temporary = new File(context.getCacheDir(),
+                "plugin-import/broadcast-" + System.nanoTime());
+            PluginFileInstaller.copyUri(context, Uri.parse(location), temporary);
+            file = temporary;
+          } else {
+            file = new File(location);
+          }
+          PluginInstallResult result = PluginFileInstaller.install(context, file, location,
+              targets, enable, force, className);
+          if (!result.ok) {
+            return "!" + result.error;
+          }
+          return "plugin=" + result.pluginName + ", package=" + result.packageName
+              + ", version=" + result.version + ", kind=" + result.kind
+              + ", id=" + result.pluginId + ", targets=" + result.targets
+              + ", serverSynced=" + result.synced + ", registered=" + result.registered
+              + ", published=" + result.published;
+        } catch (Throwable e) {
+          Log.e(TAG, "INSTALL_PLUGIN_FROM_FILE failed: " + location, e);
+          return "!" + (e.getMessage() == null ? e.toString() : e.getMessage());
+        } finally {
+          if (temporary != null) {
+            //noinspection ResultOfMethodCallIgnored
+            temporary.delete();
+          }
+        }
       }
       case ACTION_SELECT_CORE: {
         String version = intent.getStringExtra("version");
@@ -292,26 +542,33 @@ public class ManagerCommandReceiver extends BroadcastReceiver {
         if (pkg == null) {
           return "!missing extra: package";
         }
-        AppUtils.launchApp(context, pkg);
+        /* startActivity 在部分设备/系统代理状态下会长期阻塞（5554 API29 实测：
+         * Manager 进程里的 startActivity 永不返回，而同机 shell `am start` 2.4s
+         * 成功）。限时等待，超时走下面的服务端/su shell 回退，避免把单线程命令
+         * 执行器钉死、后续广播全部排队超时。 */
+        PluginDelegate.runWithTimeout("launchApp", 5000, () -> AppUtils.launchApp(context, pkg));
         String pids = waitAppProcess(context, pkg, 3000);
         String via = "intent";
         if (pids.isEmpty()) {
           // 后台启动 Activity 会被系统拦，而且 app 自身常常拿不到可用的 su，
-          // 这里优先借服务端(root)的 shell 拉起，再退回本机 su
+          // 这里优先借服务端(root)的 shell 拉起，再退回统一 root 通道（服务端优先、本机 su 兜底）
           PluginDelegate delegate = PluginDelegate.get();
           if (delegate != null) {
             String component = firstComponentLine(delegate.shell("cmd package resolve-activity --brief " + pkg));
-            if (component != null && delegate.shell("am start -n " + component) != null) {
-              via = "server shell";
+            if (component != null) {
+              ShellExecResult start = delegate.execShell("am start -n " + component);
+              if (start != null && start.exitCode == 0) {
+                via = "server shell";
+              }
             }
           }
-          if (pids.isEmpty() && !"server shell".equals(via)) {
-            String suResult = ServerManager.getInstance(context)
+          if (!"server shell".equals(via)) {
+            String rootResult = ServerManager.getInstance(context)
                 .runSuCommand("cmd package resolve-activity --brief " + pkg + " | tail -1");
-            String component = firstComponentLine(suResult);
+            String component = firstComponentLine(rootResult);
             if (component != null &&
                 ServerManager.getInstance(context).runSuChecked("am start -n " + component)) {
-              via = "su shell";
+              via = "root shell";
             }
           }
           pids = waitAppProcess(context, pkg, 5000);
@@ -360,12 +617,15 @@ public class ManagerCommandReceiver extends BroadcastReceiver {
           mode = "replace";
         }
         PluginInstaller.Result result = PluginInstaller.setRule(context, pkg,
-            split(intent.getStringExtra("targets")), mode);
+            split(intent.getStringExtra("targets")), mode,
+            blankToNull(intent.getStringExtra("processes")),
+            blankToNull(intent.getStringExtra("component_types")));
         if (!result.ok) {
           return "!" + result.error;
         }
         return "plugin=" + result.packageName + ", mode=" + mode + ", targets=" + result.targetCount +
-            ", serverSynced=" + result.synced;
+            ", serverSynced=" + result.synced + ", registered=" + result.registered
+            + ", filterErrors=" + result.filterErrors;
       }
       case ACTION_SET_OPTION: {
         String key = intent.getStringExtra("key");
@@ -404,17 +664,27 @@ public class ManagerCommandReceiver extends BroadcastReceiver {
           return "!no plugin rule for target: " + target;
         }
         qing.albatross.manager.data.Plugin plugin = pluginDb.getPluginByPackage(pluginPkg);
+        if (plugin == null && !pluginPkg.startsWith(PluginArtifacts.PACKAGE_PREFIX)) {
+          // 仓库 dex 插件以 repo:<name> 入库；允许广播里直接写插件名。
+          String repoNamespace = PluginArtifacts.packageForName(pluginPkg);
+          qing.albatross.manager.data.Plugin repoPlugin =
+              pluginDb.getPluginByPackage(repoNamespace);
+          if (repoPlugin != null) {
+            plugin = repoPlugin;
+            pluginPkg = repoNamespace;
+          }
+        }
         if (plugin == null) {
           return "!plugin not added: " + pluginPkg;
         }
         String dex;
         try {
-          dex = context.getPackageManager().getPackageInfo(pluginPkg, 0).applicationInfo.sourceDir;
+          dex = PluginArtifacts.dexPath(context, plugin);
         } catch (Throwable e) {
-          return "!plugin package not installed: " + pluginPkg;
+          return "!plugin artifact not found: " + pluginPkg;
         }
-        String error = PluginDelegate.injectPlugin(target, dex, plugin.getClassName(),
-            plugin.getParams(), plugin.getFlags());
+        String error = PluginDelegate.injectPlugin(target, dex, plugin.getLibPath(),
+            plugin.getClassName(), plugin.getParams(), plugin.getFlags());
         if (error != null) {
           return "!" + error;
         }
@@ -443,7 +713,11 @@ public class ManagerCommandReceiver extends BroadcastReceiver {
         builder.append(", agentDexOptions=").append(PluginDelegate.isAgentDexSupportOptions());
         builder.append(", coreLoaded=").append(CoreBootstrap.isCoreLoaded());
         builder.append(", kpmHide=").append(configManager.getKpmHideState());
-        builder.append(", rooted=").append(serverManager.isDeviceRooted());
+        // 已连服务端时 root 命令由服务端执行，不必再探测/申请 Manager 自己的 su
+        boolean serverShell = serverManager.isServerShellAvailable();
+        boolean rooted = serverShell || serverManager.isDeviceRooted();
+        builder.append(", rooted=").append(rooted);
+        builder.append(", rootVia=").append(serverShell ? "server" : (rooted ? "su" : "none"));
         builder.append(", suPath=").append(configManager.getSuFilePath());
         builder.append(", lastStartCostMs=").append(serverManager.getLastStartCostMs());
         builder.append(", android=").append(android.os.Build.VERSION.RELEASE)
@@ -453,6 +727,12 @@ public class ManagerCommandReceiver extends BroadcastReceiver {
         builder.append(", arch=").append(SystemUtils.getCpuArchitecture());
         builder.append(", selinux=").append(SELinuxManager.checkByRestrictedDirectories() ?
             "enforcing" : "permissive");
+        /* system_server 不会热重载 lib/agent：换核心后它继续跑注入时的旧 inode，
+         * 直到 system_server 重启。字段追加在末尾（不破坏既有的 key=value 顺序，
+         * runner 用 sed 按 key 取字段）。没有注入/没有 system_server/内容相同
+         * 重部署时都是 false，不误报。 */
+        SystemServerStaleDetector.appendStatusFields(builder,
+            SystemServerStaleDetector.check(context, false));
         return builder.toString();
       }
       default:
@@ -556,7 +836,8 @@ public class ManagerCommandReceiver extends BroadcastReceiver {
 
   private static String extraSummary(Intent intent) {
     StringBuilder builder = new StringBuilder();
-    for (String key : new String[]{"path", "package", "targets", "key", "mode", "target", "class"}) {
+    for (String key : new String[]{"path", "package", "targets", "key", "mode", "target", "class",
+        "url", "name", "version", "query"}) {
       String value = intent.getStringExtra(key);
       if (value != null) {
         builder.append(' ').append(key).append('=').append(value);
@@ -579,5 +860,13 @@ public class ManagerCommandReceiver extends BroadcastReceiver {
       }
     }
     return result;
+  }
+
+  /** 广播里没传/传空串一律当「不限制」；注意不能把空串当过滤规格下发。 */
+  private static String blankToNull(String value) {
+    if (value == null || value.trim().isEmpty()) {
+      return null;
+    }
+    return value.trim();
   }
 }

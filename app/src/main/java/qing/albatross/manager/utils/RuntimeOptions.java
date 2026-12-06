@@ -17,9 +17,9 @@ package qing.albatross.manager.utils;
 
 import android.content.Context;
 
-import qing.albatross.app.agent.client.Const;
 import qing.albatross.core.Albatross;
 import qing.albatross.manager.R;
+import qing.albatross.manager.client.Const;
 import qing.albatross.manager.data.ConfigManager;
 
 /**

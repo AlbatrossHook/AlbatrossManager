@@ -16,6 +16,7 @@
 package qing.albatross.manager.utils;
 
 import android.content.Context;
+import android.os.Build;
 
 import java.io.File;
 
@@ -58,7 +59,17 @@ public final class CoreBootstrap {
     return coreLoaded;
   }
 
-  public static Result load(Context context) {
+  /**
+   * 单飞：receiver executor 与界面 executor 可能并发进入（auto-load 之后是常态），
+   * 两个线程同时看到 coreLoaded=false 会各 patch 一次 ClassLoader（dexElements 重复
+   * 追加 / 原生重复加载）。synchronized 只串行化本方法的调用，代价可忽略。
+   */
+  public static synchronized Result load(Context context) {
+    if (Build.VERSION.SDK_INT < Albatross.MIN_SUPPORTED_SDK) {
+      return new Result(false, null, false,
+          "unsupported Android API " + Build.VERSION.SDK_INT
+              + " (requires Android 8.0 / API " + Albatross.MIN_SUPPORTED_SDK + "+)");
+    }
     ServerDatabaseHelper dbHelper = ServerDatabaseHelper.getInstance(context);
     //setCurrentServerVersionInternal 里会取 ConfigManager，先保证单例建好
     ConfigManager configManager = ConfigManager.getInstance(context);
@@ -78,6 +89,9 @@ public final class CoreBootstrap {
       if (!coreLoaded) {
         ClassLoaderUtils.patchClassLoader(CoreBootstrap.class.getClassLoader(), dexPath, libDir);
       }
+      // 客户端类（ServerClient/PluginConnection…）已在 Manager 自己的 dex 里（11-14 搬迁），
+      // 不再依赖 payload dex 提供 qing.albatross.plugin.PluginConnection，可以走 zero-loader
+      // （0 = 默认内存 dex define 进既有 loader）；legacy 0x8000 仅作回退开关。
       if (!Albatross.loadLibrary(libName, 0)) {
         return new Result(false, null, false, "loadLibrary fail");
       }

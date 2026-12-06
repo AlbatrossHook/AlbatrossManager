@@ -165,6 +165,12 @@ public final class CoreInstaller {
         return new Result(false, version, context.getString(R.string.missing_agent_file_format,
             ConfigManager.SYSTEM_AGENT_FILE), false, false);
       }
+      File namespaceFile = new File(packageInfo.rootDir, "namespace.json");
+      if (namespaceFile.isFile()) {
+        // 目标 namespace 随核心包落盘：Manager 自己仍加载 canonical dex，注入载荷
+        // 由根服务在设备上改写到这个 namespace（见 NamespaceConfig）。
+        FileUtils.copyFile(namespaceFile, new File(versionDir, "namespace.json"));
+      }
       ServerInfo serverInfo = new ServerInfo();
       serverInfo.setVersion(version);
       serverInfo.setDescription(packageInfo.description);

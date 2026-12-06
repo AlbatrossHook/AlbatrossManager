@@ -40,6 +40,7 @@ public class ConfigManager {
   private static final String KEY_MEMFD_INJECT = "memfd_inject";
   private static final String KEY_AUTO_START_SERVER = "auto_start_server";
   private static final String KEY_KPM_HIDE_STATE = "kpm_hide_state";
+  private static final String KEY_PLUGIN_REPO_URL = "plugin_repo_url";
 
   private static ConfigManager instance;
   private final SharedPreferences sharedPreferences;
@@ -81,6 +82,17 @@ public class ConfigManager {
 
   public void saveServerAddress(String address) {
     sharedPreferences.edit().putString(KEY_SERVER_ADDRESS, address).apply();
+  }
+
+  /**
+   * 插件仓库地址（index.json URL，可用逗号分隔多个仓库）。
+   */
+  public String getPluginRepoUrl() {
+    return sharedPreferences.getString(KEY_PLUGIN_REPO_URL, "");
+  }
+
+  public void savePluginRepoUrl(String url) {
+    sharedPreferences.edit().putString(KEY_PLUGIN_REPO_URL, url == null ? "" : url).apply();
   }
 
   public void saveCoreState(boolean available) {

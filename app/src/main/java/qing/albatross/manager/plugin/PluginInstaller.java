@@ -57,16 +57,26 @@ public final class PluginInstaller {
     public final int pluginId;
     public final int targetCount;
     public final boolean synced;
+    /** sync 时真正注册成功的插件数（{@code synced=true, registered=0} ⇒ 产物缺失被跳过）。 */
+    public int registered;
+    /** sync 时下发失败的规则条数（0=全部生效；>0 通常是 agent 太旧或连接异常）。 */
+    public final int filterErrors;
     public final String error;
 
     Result(boolean ok, String packageName, String className, int pluginId, int targetCount,
            boolean synced, String error) {
+      this(ok, packageName, className, pluginId, targetCount, synced, 0, error);
+    }
+
+    Result(boolean ok, String packageName, String className, int pluginId, int targetCount,
+           boolean synced, int filterErrors, String error) {
       this.ok = ok;
       this.packageName = packageName;
       this.className = className;
       this.pluginId = pluginId;
       this.targetCount = targetCount;
       this.synced = synced;
+      this.filterErrors = filterErrors;
       this.error = error;
     }
   }
@@ -152,6 +162,7 @@ public final class PluginInstaller {
       plugin.setParams(param1 == null ? "" : param1);
       plugin.setFlags(param2);
       plugin.setEnabled(enable);
+      plugin.setArtifactKind("apk");
       long id = pluginDb.addPlugin(plugin);
       if (id == -1) {
         return new Result(false, pkg, pluginClass, -1, 0, false,
@@ -160,6 +171,18 @@ public final class PluginInstaller {
       plugin.setId(id);
     } else {
       pluginDb.updatePluginParams(plugin, pluginClass, param1 == null ? plugin.getParams() : param1, param2);
+      if (isPlugin && metaData != null) {
+        String description = metaData.getString(ALBATROSS_PLUGIN_DESCRIPTION);
+        String author = metaData.getString(ALBATROSS_PLUGIN_AUTHOR);
+        String support = metaData.getString(ALBATROSS_PLUGIN_SUPPORT_APPS);
+        if (description != null || author != null || support != null) {
+          pluginDb.updatePluginMetadata(plugin, pluginName,
+              description != null ? description : plugin.getDescription(),
+              author != null ? author : plugin.getAuthor(),
+              support != null ? support : plugin.getSupportedApps());
+        }
+      }
+      plugin.setArtifactKind("apk");
       if (plugin.isEnabled() != enable) {
         pluginDb.updatePluginState(plugin, enable);
         plugin.setEnabled(enable);
@@ -179,10 +202,14 @@ public final class PluginInstaller {
     } else {
       targetCount = ruleDb.getTargetPackages(pkg).size();
     }
-    boolean synced = PluginDelegate.sync(ServerDatabaseHelper.getInstance(context), context);
+    PluginDelegate.SyncReport report = new PluginDelegate.SyncReport();
+    boolean synced = PluginDelegate.sync(ServerDatabaseHelper.getInstance(context), context, null,
+        report);
     Log.i(TAG, "register plugin " + pkg + " class=" + pluginClass + " targets=" + targetCount +
-        " enabled=" + plugin.isEnabled() + " synced=" + synced);
-    return new Result(true, pkg, pluginClass, plugin.getId(), targetCount, synced, null);
+        " enabled=" + plugin.isEnabled() + " synced=" + synced + " registered=" + report.registered);
+    Result result = new Result(true, pkg, pluginClass, plugin.getId(), targetCount, synced, null);
+    result.registered = report.registered;
+    return result;
   }
 
   /**
@@ -197,9 +224,13 @@ public final class PluginInstaller {
     }
     pluginDb.updatePluginState(plugin, enable);
     plugin.setEnabled(enable);
-    boolean synced = PluginDelegate.sync(ServerDatabaseHelper.getInstance(context), context);
-    return new Result(true, pluginPackage, plugin.getClassName(), plugin.getId(),
+    PluginDelegate.SyncReport report = new PluginDelegate.SyncReport();
+    boolean synced = PluginDelegate.sync(ServerDatabaseHelper.getInstance(context), context, null,
+        report);
+    Result result = new Result(true, pluginPackage, plugin.getClassName(), plugin.getId(),
         PluginRuleDatabaseHelper.getInstance(context).getTargetPackages(pluginPackage).size(), synced, null);
+    result.registered = report.registered;
+    return result;
   }
 
   /**
@@ -231,10 +262,13 @@ public final class PluginInstaller {
     }
     String newClass = className != null ? className : plugin.getClassName();
     String newParams = param1 != null ? param1 : plugin.getParams();
-    pluginDb.updatePluginParams(plugin, newClass, newParams, param2);
+    /* 不再用 isServerRunning() 冒充"已同步"：服务端拒绝（本地 fail-closed / 插件 id
+     * 不在服务端表里）时 DB 已经改了，广播必须报 serverSynced=false。 */
+    PluginDatabaseHelper.ParamUpdateResult update =
+        pluginDb.updatePluginParams(plugin, newClass, newParams, param2);
     return new Result(true, pluginPackage, newClass, plugin.getId(),
         PluginRuleDatabaseHelper.getInstance(context).getTargetPackages(pluginPackage).size(),
-        PluginDelegate.isServerRunning(), null);
+        update.consistent(), null);
   }
 
   /**
@@ -244,6 +278,8 @@ public final class PluginInstaller {
     ServerDatabaseHelper dbHelper = ServerDatabaseHelper.getInstance(context);
     // 服务重启过就重新连上，否则这里总是返回失败
     PluginDelegate.ensureConnected(dbHelper, context);
+    // 只从广播（后台线程）调用：补下发本地导入时没能落盘的产物
+    PluginArtifacts.materializePending(context);
     return PluginDelegate.sync(dbHelper, context);
   }
 
@@ -251,6 +287,16 @@ public final class PluginInstaller {
    * 只改目标应用规则，mode: replace / add / remove
    */
   public static Result setRule(Context context, String pluginPackage, List<String> targets, String mode) {
+    return setRule(context, pluginPackage, targets, mode, null, null);
+  }
+
+  /**
+   * 只改目标应用规则，并给这些目标写 launch 过滤（processes/componentTypes 为空表示不限制）。
+   *
+   * <p>过滤按 (插件, 目标) 行存：replace/add 时随行写入，remove 时删行自然带走过配置。
+   */
+  public static Result setRule(Context context, String pluginPackage, List<String> targets, String mode,
+      String processes, String componentTypes) {
     PluginDatabaseHelper pluginDb = PluginDatabaseHelper.getInstance(context);
     Plugin plugin = pluginDb.getPluginByPackage(pluginPackage);
     if (plugin == null) {
@@ -277,12 +323,18 @@ public final class PluginInstaller {
       if ("remove".equals(mode)) {
         ruleDb.removeRule(plugin, name);
       } else {
-        ruleDb.addRule(plugin, name);
+        ruleDb.addRule(plugin, name, processes, componentTypes);
       }
     }
     List<String> current = ruleDb.getTargetPackages(pluginPackage);
-    boolean synced = PluginDelegate.sync(ServerDatabaseHelper.getInstance(context), context);
-    return new Result(true, pluginPackage, plugin.getClassName(), plugin.getId(), current.size(), synced, null);
+    int[] ruleErrors = new int[1];
+    PluginDelegate.SyncReport report = new PluginDelegate.SyncReport();
+    boolean synced = PluginDelegate.sync(ServerDatabaseHelper.getInstance(context), context,
+        ruleErrors, report);
+    Result result = new Result(true, pluginPackage, plugin.getClassName(), plugin.getId(),
+        current.size(), synced, ruleErrors[0], null);
+    result.registered = report.registered;
+    return result;
   }
 
   private static boolean isInstalled(PackageManager packageManager, String packageName) {
